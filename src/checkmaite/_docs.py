@@ -37,7 +37,7 @@ def create_expandable_output(outputs: dict | list, max_preview_length: int = 100
                 <strong>{name}:</strong> {preview}
                 <details style="margin-top:5px;">
                     <summary>Show full output</summary>
-                    <pre style="background-color:#f5f5f5;padding:10px;margin-top:5px;">{text}</pre>
+                    <pre style="padding:10px;margin-top:5px;">{text}</pre>
                 </details>
             </div>
             """
