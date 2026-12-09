@@ -8,7 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The `ray-simple` backend reconnects to Ray on the next submission when its connection has been lost, instead of failing every later submission with "The client has already connected to the cluster with allow_multiple=True". Unfinished jobs submitted before the connection was lost report `FAILED`, instead of hanging or returning another job's result.
+- A `ray-simple` job keeps the first outcome recorded for it: when several callers poll or cancel the same job at once, a completed job is no longer reported as failed or cancelled afterwards.
 - Container release jobs use only Harbor's OCI distribution API (`/v2/`), with a token from Harbor's token service, to check that the version tag does not exist and to apply it. Harbor's REST API (`/api/v2.0/`), which they used before, is not reachable from the Kubernetes CI runners, so the 0.8.0 container publication failed and 0.8.0 has no containers. The version tag is applied by pushing the signed digest's exact manifest under the tag, still only after signing and attestation are verified, and CI checks that the tag then resolves to that digest. A dry run (`CONTAINER_RELEASE_DRY_RUN=true`) applies a throwaway `staging-dryrun-*` tag the same way, so it also tests the tag write. CI no longer removes the pipeline's `staging-*` tags, because the registry API cannot remove a tag without deleting the image. Configure Harbor tag retention rules, for repositories matching `checkmaite/**` only, that always retain artifacts with Semantic Version tags and retain `staging-*` artifacts only for a limited time, so artifacts left with only staging tags by dry runs and failed pipelines are cleaned up; see `docs/reference/container.md`. Remove a staging tag from a released image by hand, as a tag only, never the artifact.
+
+### Security
+- Upgraded the CPU and CUDA containers' Ubuntu packages to the 2026-12-09 archive snapshot (`UBUNTU_SNAPSHOT=20261209T150000Z`, was `20261002T000000Z`), fixing CVE-2026-136270 (High) in glibc (`libc6` and `libc-bin` 2.39-0ubuntu8.13).
 
 ## [0.8.0] - 2026-11-16
 

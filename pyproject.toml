@@ -99,13 +99,15 @@ pytest-cov = ">=4.0.0"
 pytest-mock = ">=3.6.1"
 pypdf = ">=4.0.0"
 # ray[serve]'s pip extra is dropped when conda-lock maps ray -> ray-core, but
-# importing ray.serve (rayserve test collection) needs grpc. Keep conda's
-# ray-core modern: an unconstrained latest grpcio otherwise makes the solver
-# trade ray-core down to the 2.9.0 floor (whose APIs the jobs backend
-# predates); let grpcio float to whatever the pinned ray-core accepts.
+# importing ray.serve (rayserve test collection) needs grpc, and from Ray 2.60
+# grpcio-reflection. Keep conda's ray-core modern: an unconstrained latest
+# grpcio otherwise makes the solver trade ray-core down to the 2.9.0 floor
+# (whose APIs the jobs backend predates); let grpcio float to whatever the
+# pinned ray-core accepts.
 ray-core = ">=2.55"
 grpcio = "*"
 grpcio-status = "*"
+grpcio-reflection = ">=1.80"                         # unbounded, the solver picks a 2022 build (1.45.0)
 
 [tool.hatch.version]
 source = "uv-dynamic-versioning"

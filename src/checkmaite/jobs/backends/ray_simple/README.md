@@ -183,3 +183,28 @@ bound how long the caller waits.
 
 If other code in the same process shares the Ray runtime, coordinate shutdown
 carefully.
+
+If the Ray connection is lost, for example because a remote head was unreachable
+for longer than Ray's reconnect grace period, the next `submit_capability()`
+connects again to the address the backend was configured with, once even when
+several submissions arrive together. Jobs never reconnect. A job submitted
+before the connection was lost reports `FAILED` without contacting Ray if it had
+not finished, because Ray ObjectRefs cannot be used across sessions; a job that
+had already finished keeps its result.
+
+This is best effort. Ray Client can also close or reopen its connection in ways
+the backend does not detect:
+
+- If the head restarts within the grace period, the dead connection still
+  reports itself as connected. The next Ray call fails with "Request can't be
+  sent because the Ray client has already been disconnected", and the
+  submission after it reconnects.
+- A Ray call made on a connection Ray has already closed disconnects every Ray
+  Client connection in the process, including one another submission has just
+  opened. Unfinished jobs submitted on that newer connection then report
+  `FAILED`.
+- After either case, Ray's automatic `ray.init()` inside a call that has already
+  passed the session check can reconnect without the configured address and
+  `runtime_env` (it uses `RAY_ADDRESS`), and without starting a new session.
+  Unfinished jobs from the old session can then hang or report another job's
+  result, and later submissions use that connection until it is lost again.

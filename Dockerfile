@@ -10,7 +10,7 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.9.24@sha256:816fdce3387ed2142e37d2e56e1b1b97
 # until the timestamp is deliberately moved forward. Both products use Ubuntu
 # 24.04: UBI 9 and 10 carry HIGH findings that Red Hat has not fixed. The
 # refresh procedure is in docs/development/container_maintenance.md.
-ARG UBUNTU_SNAPSHOT=20261002T000000Z
+ARG UBUNTU_SNAPSHOT=20261209T150000Z
 
 FROM ${UV_IMAGE} AS uv
 

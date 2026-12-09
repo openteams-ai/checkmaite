@@ -13,7 +13,7 @@
 version: 1
 metadata:
   content_hash:
-    linux-64: 3389f4e73014f9b88e08d903fc70614dcab406be94f8b8b366a3f80840613e96
+    linux-64: e3e1d60860f1cc73f35be33f4dffccb48de18ca5c94932e9a8a65af06f54d43c
   channels:
   - url: conda-forge
     used_env_vars: []
@@ -1433,23 +1433,37 @@ package:
   category: main
   optional: false
 - name: grpcio
-  version: 1.82.2
+  version: 1.82.1
   manager: conda
   platform: linux-64
   dependencies:
     __glibc: '>=2.17,<3.0.a0'
-    libabseil: '*,>=20260526.0,<20260527.0a0'
+    libabseil: '>=20260526.0,<20260527.0a0'
     libgcc: '>=15'
-    libgrpc: 1.82.2
+    libgrpc: 1.82.1
     libstdcxx: '>=15'
     libzlib: '>=1.3.2,<2.0a0'
     python: '>=3.13,<3.14.0a0'
     python_abi: 3.13.*
     typing-extensions: '>=4.12,<5'
-  url: https://conda.anaconda.org/conda-forge/linux-64/grpcio-1.82.2-py313ha85907d_0.conda
+  url: https://conda.anaconda.org/conda-forge/linux-64/grpcio-1.82.1-py313ha85907d_1.conda
   hash:
-    md5: 15fdfee7cbedfb75dddabf2fe861898b
-    sha256: 008f3c7e46d7f38b19d5f964420729821238c8494ec324a50c822e68a74d7d6c
+    md5: f2a8a575c53195510a04658f96e943b6
+    sha256: 65c555f2dc47c5e955ae3486df22d746c913a356292b1bf39507281e13bff3fd
+  category: main
+  optional: false
+- name: grpcio-reflection
+  version: 1.82.1
+  manager: conda
+  platform: linux-64
+  dependencies:
+    grpcio: 1.82.1.*
+    protobuf: '>=3.12.0'
+    python: '>=3.10'
+  url: https://conda.anaconda.org/conda-forge/noarch/grpcio-reflection-1.82.1-pyhd8ed1ab_0.conda
+  hash:
+    md5: 64f6e6dfb079ad0aca12210414ba9d7b
+    sha256: d32a05e69ee87fa4988a0bfeaaee4b9790c60bb4c94b0f821d71896d1be01a42
   category: main
   optional: false
 - name: grpcio-status
@@ -2641,24 +2655,24 @@ package:
   category: main
   optional: false
 - name: libgrpc
-  version: 1.82.2
+  version: 1.82.1
   manager: conda
   platform: linux-64
   dependencies:
     __glibc: '>=2.17,<3.0.a0'
-    c-ares: '>=1.34.9,<2.0a0'
-    libabseil: '*,>=20260526.0,<20260527.0a0'
+    c-ares: '>=1.34.8,<2.0a0'
+    libabseil: '>=20260526.0,<20260527.0a0'
     libgcc: '>=15'
     libprotobuf: '>=7.35.1,<7.35.2.0a0'
     libre2-11: '>=2025.11.5'
     libstdcxx: '>=15'
     libzlib: '>=1.3.2,<2.0a0'
-    openssl: '>=3.5.9,<4.0a0'
+    openssl: '>=3.5.8,<4.0a0'
     re2: ''
-  url: https://conda.anaconda.org/conda-forge/linux-64/libgrpc-1.82.2-h284dbb2_0.conda
+  url: https://conda.anaconda.org/conda-forge/linux-64/libgrpc-1.82.1-h284dbb2_1.conda
   hash:
-    md5: f47edf9f2dff0219c141b57dc7dfd8d6
-    sha256: f70332464fd447e1b82f71c3fe8cb09d1bd7c56e347d1c5e11507600a6bded2a
+    md5: 9572bcb680a58fd837ec10982810d609
+    sha256: 8ea3a9f54bc27f95a11bb41bc0fbd94b3e000befa90780b51fbd2834f83ed185
   category: main
   optional: false
 - name: libharfbuzz
