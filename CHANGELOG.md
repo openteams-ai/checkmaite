@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
 ### Added
 - A new analytics table, `dataeval_sufficiency`, has one row per training-set size on a `DataevalSufficiency` learning curve: the `step`, the target metric's `measurement` (empty when it was undefined), and the run's `target_metric_name`, `target_metric_value` and projected `target_dataset_size`, which repeat on every row. Sufficiency runs wrote nothing to the analytics store before.
 - The `DataevalShift` report shows the images flagged as out-of-distribution: a thumbnail grid of the 8 highest-scoring images and a table of flagged images by OOD score, capped at 50 rows. The grids are stored in the new `DataevalShiftOutputs.ood_previews`, keyed by OOD method. Thumbnails are best-effort: when they cannot be rendered the report says so, and the drift and OOD results are kept.
