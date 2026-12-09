@@ -125,6 +125,17 @@ def test_sufficiency_output(fake_ic_dataset_default, monkeypatch):
     np.testing.assert_allclose(output.sufficiency_table["accuracy"], [0.2, 0.4, 0.6])
 
 
+def test_extract_one_record_per_step(test_run_ic):
+    records = test_run_ic.extract()
+    table = test_run_ic.outputs.sufficiency_table
+
+    assert [r.step for r in records] == table["step"].to_list()
+    assert [r.measurement for r in records] == pytest.approx([0.2, 0.4, 0.6])
+    assert {r.target_metric_name for r in records} == {"accuracy"}
+    assert {r.target_dataset_size for r in records} == {67}
+    assert {r.target_metric_value for r in records} == {test_run_ic.config.target_metric_value}
+
+
 def test_collect_md_report_ic(test_run_ic):
     report = test_run_ic.collect_md_report(threshold=0.5)
     assert_inline_markdown_report(report, capability_id=test_run_ic.capability_id)

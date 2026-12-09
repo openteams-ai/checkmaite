@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- A new analytics table, `dataeval_sufficiency`, has one row per training-set size on a `DataevalSufficiency` learning curve: the `step`, the target metric's `measurement` (empty when it was undefined), and the run's `target_metric_name`, `target_metric_value` and projected `target_dataset_size`, which repeat on every row. Sufficiency runs wrote nothing to the analytics store before.
+- The `DataevalShift` report shows the images flagged as out-of-distribution: a thumbnail grid of the 8 highest-scoring images and a table of flagged images by OOD score, capped at 50 rows. The grids are stored in the new `DataevalShiftOutputs.ood_previews`, keyed by OOD method. Thumbnails are best-effort: when they cannot be rendered the report says so, and the drift and OOD results are kept.
+
+### Changed
+- The `DataevalBias` diversity factors table keeps DataEval's Low Diversity flag as a `Low Diversity` column, instead of dropping it.
+- The object detection `DataevalFeasibility` report names classes from the dataset's `index2label` in its per-class BER and class confusion tables, falling back to the class ID.
+- The `DataevalShift` report labels its OOD threshold as approximate, because DataEval does not report the true threshold, and its drift p-value column notes that KS and CVM report the mean over features.
+- Evaluation, robustness, sufficiency and histogram charts share one colorblind-safe palette and style, and report charts are saved at 150 dpi, so embedded images are larger. The sufficiency learning curve draws the target value, and per-class evaluation bars below the threshold are highlighted.
+- Capability versions are not bumped for these output changes, as there are no releases to invalidate cached runs for: a run cached before them is returned without them. Clear the cache or run with `use_cache=False` to see them.
+
 ### Fixed
 - The `ray-simple` backend reconnects to Ray on the next submission when its connection has been lost, instead of failing every later submission with "The client has already connected to the cluster with allow_multiple=True". Unfinished jobs submitted before the connection was lost report `FAILED`, instead of hanging or returning another job's result.
 - A `ray-simple` job keeps the first outcome recorded for it: when several callers poll or cancel the same job at once, a completed job is no longer reported as failed or cancelled afterwards.

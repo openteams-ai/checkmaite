@@ -392,8 +392,7 @@ class DataevalBiasBase(Capability[DataevalBiasOutputs, TDataset, TModel, TMetric
             div_dict = div_out.data()
             div_dict["image"] = dep.plot(div_out)
             # rename columns in diversity factors dataframe:
-            div_dict["factors"].columns = ["Factor", "Diversity Index", "Col3"]
-            div_dict["factors"] = div_dict["factors"][["Factor", "Diversity Index"]]
+            div_dict["factors"].columns = ["Factor", "Diversity Index", "Low Diversity"]
         else:
             bal_dict = None
             div_dict = None

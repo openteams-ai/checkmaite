@@ -34,7 +34,12 @@ from checkmaite.core.capability_core import (
 from checkmaite.core.metric_keys import numeric_value, resolve_metric_key, undefined_to_none
 from checkmaite.core.report import InlineTextReport
 from checkmaite.core.report._markdown import MarkdownOutput
-from checkmaite.core.report._plotting_utils import create_metrics_bar_plot, save_figure_to_tempfile
+from checkmaite.core.report._plotting_utils import (
+    COLORS,
+    REPORT_RC,
+    create_metrics_bar_plot,
+    save_figure_to_tempfile,
+)
 
 
 class MaiteEvaluationRecord(BaseRecord, table_name="maite_evaluation"):
@@ -464,21 +469,27 @@ def create_per_class_bar_plot(
     overall_metric_name: str, overall_metric_value: float, class_metrics: dict[str, float], threshold: float
 ) -> Figure:
     """Create a bar plot for per-class metrics alongside overall metric and threshold."""
-    bar_color = "blue"
-    threshold_line_color = "red"
-    overall_line_color = "orange"
-    fig, ax = plt.subplots(figsize=(9, 5))
+    values = [float(v) for v in class_metrics.values()]
+    colors = [COLORS["fail"] if v < threshold else COLORS["primary"] for v in values]
     index = np.arange(len(class_metrics))
 
-    for idx, (_, value) in enumerate(class_metrics.items()):
-        ax.bar(index[idx], value, color=bar_color)
-
-    ax.axhline(threshold, color=threshold_line_color)
-    plt.text(len(index), threshold, "Threshold", va="center", color=threshold_line_color)
-    ax.axhline(overall_metric_value, color=overall_line_color)
-    plt.text(len(index), overall_metric_value, f"Overall {overall_metric_name}", color=overall_line_color)
-    ax.set_title(f"Class-wise Metric: {overall_metric_name}")
-    ax.set_xticks(index, class_metrics.keys(), rotation=45, ha="right")
-    fig.tight_layout()
+    with plt.rc_context(REPORT_RC):
+        fig, ax = plt.subplots(figsize=(max(6.0, 0.45 * len(class_metrics) + 2), 5))
+        bars = ax.bar(index, values, color=colors)
+        if len(class_metrics) <= 20:
+            ax.bar_label(bars, fmt="%.2f", padding=2, fontsize=7)
+        ax.axhline(threshold, color=COLORS["fail"], linestyle="--", linewidth=1.5, label=f"Threshold ({threshold:g})")
+        ax.axhline(
+            overall_metric_value,
+            color=COLORS["highlight"],
+            linewidth=2,
+            label=f"Overall {overall_metric_name} ({overall_metric_value:.3f})",
+        )
+        ax.set_title(f"Per-Class {overall_metric_name}")
+        ax.set_xticks(index, list(class_metrics.keys()), rotation=45, ha="right")
+        if all(0 <= v <= 1 for v in values) and 0 <= threshold <= 1:
+            ax.set_ylim(0, 1.08)
+        ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.25), ncol=2)
+        fig.tight_layout()
     plt.close(fig)
     return fig

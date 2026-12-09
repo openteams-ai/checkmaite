@@ -276,8 +276,10 @@ class DataevalFeasibilityRun(CapabilityRunBase[DataevalFeasibilityConfig, Dataev
             ],
         )
 
-        _add_per_class_ber(md, results)
-        _add_class_confusion_analysis(md, results)
+        index2label = self.dataset_metadata[0].get("index2label") or {}
+        class_names = {int(k): str(v) for k, v in index2label.items() if str(k).lstrip("-").isdigit()}
+        _add_per_class_ber(md, results, class_names)
+        _add_class_confusion_analysis(md, results, class_names)
 
         # Dataset Health section
         hs = results.health_stats
@@ -309,7 +311,7 @@ class DataevalFeasibilityRun(CapabilityRunBase[DataevalFeasibilityConfig, Dataev
         )
 
 
-def _add_per_class_ber(md: MarkdownOutput, results: DataevalFeasibilityOutputs) -> None:
+def _add_per_class_ber(md: MarkdownOutput, results: DataevalFeasibilityOutputs, class_names: dict[int, str]) -> None:
     """Add the per-class Bayes error rate table when confusion data is available."""
     if results.class_confusion.size == 0 or not results.confusion_labels:
         return
@@ -330,11 +332,13 @@ def _add_per_class_ber(md: MarkdownOutput, results: DataevalFeasibilityOutputs) 
         "High values indicate classes that are frequently confused with others."
     )
     sorted_ber = sorted(per_class_ber, key=lambda x: -x[1])
-    class_rows = [[str(cls_id), f"{ber_val:.3f}"] for cls_id, ber_val in sorted_ber]
-    md.add_table(headers=["Class ID", "BER"], rows=class_rows)
+    class_rows = [[class_names.get(cls_id, str(cls_id)), f"{ber_val:.3f}"] for cls_id, ber_val in sorted_ber]
+    md.add_table(headers=["Class", "BER"], rows=class_rows)
 
 
-def _add_class_confusion_analysis(md: MarkdownOutput, results: DataevalFeasibilityOutputs) -> None:
+def _add_class_confusion_analysis(
+    md: MarkdownOutput, results: DataevalFeasibilityOutputs, class_names: dict[int, str]
+) -> None:
     """Add the class-confusion summary when confusion data is available."""
     if results.class_confusion.size == 0:
         return
@@ -345,7 +349,7 @@ def _add_class_confusion_analysis(md: MarkdownOutput, results: DataevalFeasibili
         "For each class, lists the most common predicted classes when kNN disagrees."
     )
     confusion_rows = []
-    labels = results.confusion_labels
+    labels = [class_names.get(cls_id, str(cls_id)) for cls_id in results.confusion_labels]
     for i, true_cls in enumerate(labels):
         row = results.class_confusion[i]
         total = row.sum()
@@ -356,7 +360,7 @@ def _add_class_confusion_analysis(md: MarkdownOutput, results: DataevalFeasibili
             top_confusions = sorted(errors, key=lambda x: -x[1])[:3]
             confusion_str = ", ".join(f"{cls}({cnt}/{total})" for cls, cnt in top_confusions)
             error_rate = (total - row[i]) / total
-            confusion_rows.append([str(true_cls), f"{error_rate:.1%}", confusion_str])
+            confusion_rows.append([true_cls, f"{error_rate:.1%}", confusion_str])
     if confusion_rows:
         md.add_table(
             headers=["True Class", "Error Rate", "Top Confusions (class(count/total))"],

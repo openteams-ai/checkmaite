@@ -15,6 +15,21 @@ from pydantic import BaseModel
 
 from checkmaite.core.report import _gradient as gd
 
+# Okabe-Ito palette: colorblind-safe.
+COLORS = {"primary": "#0072B2", "highlight": "#E69F00", "fail": "#D55E00", "baseline": "#7F7F7F"}
+# Applied with plt.rc_context (never plt.style.use) so report styling doesn't leak into users' notebooks.
+REPORT_RC = {
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.grid": True,
+    "grid.alpha": 0.3,
+    "axes.axisbelow": True,
+    "axes.titleweight": "bold",
+    "font.size": 10,
+    "savefig.dpi": 150,
+    "savefig.bbox": "tight",
+}
+
 # type aliases for user readability
 histogram_title = str
 histogram_values = np.ndarray
@@ -91,30 +106,25 @@ def create_metrics_bar_plot(
     matplotlib.figure.Figure
         Bar chart showing all of the metrics.
     """
-    default_color = "blue"
-    metric_color = "orange"
-    threshold_color = "red"
+    values = [float(v) for v in metrics.values()]
+    colors = [COLORS["highlight"] if key == metric_key else COLORS["primary"] for key in metrics]
+    index = np.arange(len(metrics))
 
-    # create initial canvas
-    fig, ax = plt.subplots()
+    with plt.rc_context(REPORT_RC):
+        fig, ax = plt.subplots(figsize=(max(5.0, 0.8 * len(metrics) + 2), 4))
+        bars = ax.bar(index, values, width, color=colors)
+        ax.bar_label(bars, fmt="%.3f", padding=2, fontsize=8)
+        ax.axhline(threshold, color=COLORS["fail"], linestyle="--", linewidth=1.5, label=f"Threshold ({threshold:g})")
 
-    # set up bar spacing
-    index = np.arange(len(metrics))  # the x locations for the bars
-
-    # plot the individual bars
-    for idx, (key, value) in enumerate(metrics.items()):
-        color = metric_color if key == metric_key else default_color
-        ax.bar(index[idx], value, width, color=color)
-
-    # plot the threshold line
-    ax.axhline(threshold, color=threshold_color)
-
-    # set title and xtick labels
-    ax.set_title("Computed metrics")
-    ax.set_xticks(index, metrics.keys())
-    if len(metrics) == 1:
-        ax.set_xlim(-0.5, 0.5)  # required in order to set width if only one bar
-    fig.tight_layout()
+        ax.set_title("Computed Metrics")
+        rotate = len(metrics) > 4
+        ax.set_xticks(index, list(metrics.keys()), rotation=30 if rotate else 0, ha="right" if rotate else "center")
+        if len(metrics) == 1:
+            ax.set_xlim(-0.5, 0.5)  # required in order to set width if only one bar
+        if all(0 <= v <= 1 for v in values) and 0 <= threshold <= 1:
+            ax.set_ylim(0, 1.08)
+        ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.25), ncol=2)
+        fig.tight_layout()
     plt.close(fig)
 
     return fig
@@ -166,7 +176,8 @@ def save_figure_to_tempfile(fig: matplotlib.figure.Figure, path: Path | None = N
     """
     buf = io.BytesIO()
     try:
-        fig.savefig(buf, format="png")
+        with plt.rc_context(REPORT_RC):
+            fig.savefig(buf, format="png")
         buf.seek(0)
 
         with tempfile.NamedTemporaryFile(delete=False, dir=path, suffix=".png") as fp:
@@ -431,21 +442,26 @@ def plot_stat_metrics(is_image: bool, plot_list: list[histogram_plots_attrs], fi
     """
     num_rows, num_cols = get_optimal_subplot_layout(len(plot_list))
 
-    fig, axs = plt.subplots(num_rows, num_cols, figsize=(num_cols * 3, num_rows * 3))
-    axes = axs.flat
+    with plt.rc_context(REPORT_RC):
+        fig, axs = plt.subplots(num_rows, num_cols, figsize=(num_cols * 3, num_rows * 3))
+        axes = axs.flat
 
-    for ax, (metric, counts, bins, top_cutoff, bot_cutoff) in zip(axes, plot_list, strict=False):
-        ax.stairs(counts, bins, fill=True)
-        ax.set_yscale("log")
-        ax.axvline(x=top_cutoff, color="r", linestyle="--", linewidth=2)
-        ax.axvline(x=bot_cutoff, color="r", linestyle="--", linewidth=2)
-        title = to_title(metric=metric, context="histogram", is_image=is_image)
-        ax.set_title(title)
-    for j in range(len(plot_list), len(axes)):
-        axes[j].set_visible(False)
+        for ax, (metric, counts, bins, top_cutoff, bot_cutoff) in zip(axes, plot_list, strict=False):
+            ax.stairs(counts, bins, fill=True, color=COLORS["primary"], alpha=0.85)
+            ax.set_yscale("log")
+            # Shade the outlier zones beyond the cutoffs (single-value histograms pass them swapped; skip those).
+            if bot_cutoff < top_cutoff:
+                ax.axvspan(min(bins[0], bot_cutoff), bot_cutoff, color=COLORS["fail"], alpha=0.12, linewidth=0)
+                ax.axvspan(top_cutoff, max(bins[-1], top_cutoff), color=COLORS["fail"], alpha=0.12, linewidth=0)
+            ax.axvline(x=top_cutoff, color=COLORS["fail"], linestyle="--", linewidth=1.5)
+            ax.axvline(x=bot_cutoff, color=COLORS["fail"], linestyle="--", linewidth=1.5)
+            title = to_title(metric=metric, context="histogram", is_image=is_image)
+            ax.set_title(title, fontsize=9)
+        for j in range(len(plot_list), len(axes)):
+            axes[j].set_visible(False)
 
-    fig.tight_layout()
-    fig.savefig(str(filepath))
+        fig.tight_layout()
+        fig.savefig(str(filepath))
     plt.close(fig)
 
 

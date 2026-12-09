@@ -33,7 +33,7 @@ from checkmaite.core.capability_core import (
 from checkmaite.core.metric_keys import numeric_value, resolve_metric_key, undefined_to_none
 from checkmaite.core.report import InlineTextReport
 from checkmaite.core.report._markdown import MarkdownOutput
-from checkmaite.core.report._plotting_utils import save_figure_to_tempfile
+from checkmaite.core.report._plotting_utils import COLORS, REPORT_RC, save_figure_to_tempfile
 
 PERTURBER_LABELS = {
     "factor": "Factor",
@@ -442,14 +442,18 @@ class NrtkRobustnessRun(CapabilityRunBase[NrtkRobustnessConfig, NrtkRobustnessOu
 
         import matplotlib.pyplot as plt
 
-        fig, ax = plt.subplots()
-        ax.axhline(y=threshold, linestyle="solid", color="red", linewidth=3, label="Threshold")
-        ax.axhline(y=baseline, linestyle="dashed", color="gray", linewidth=2, label="Baseline (unperturbed)")
-        ax.plot(thetas, [math.nan if value is None else value for value in values], label="Item-Response Curve")
-        ax.set_xlabel(f"{outputs.perturber.replace('Perturber', '')} {theta_label}")
-        ax.set_ylabel(metric_label)
-        ax.set_title("NRTK Robustness Curve")
-        ax.legend()
+        with plt.rc_context(REPORT_RC):
+            fig, ax = plt.subplots(figsize=(7, 4.5))
+            curve = [math.nan if value is None else value for value in values]
+            ax.plot(thetas, curve, color=COLORS["primary"], marker="o", linewidth=2, label="Item-Response Curve")
+            ax.axhline(y=baseline, linestyle="dashed", color=COLORS["baseline"], linewidth=1.5, label="Baseline")
+            ax.axhline(y=threshold, color=COLORS["fail"], linewidth=2, label=f"Threshold ({threshold:g})")
+            # Shade the failing region below the threshold.
+            ax.axhspan(min(ax.get_ylim()[0], threshold), threshold, color=COLORS["fail"], alpha=0.08, linewidth=0)
+            ax.set_xlabel(f"{outputs.perturber.replace('Perturber', '')} {theta_label}")
+            ax.set_ylabel(metric_label)
+            ax.set_title("NRTK Robustness Curve")
+            ax.legend(frameon=False, loc="best")
 
         md.add_text(
             f"This test seeks to evaluate the performance of Model ID {model_id} on dataset ID {dataset_id} as a "

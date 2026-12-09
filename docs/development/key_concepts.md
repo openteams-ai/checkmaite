@@ -713,6 +713,7 @@ flowchart LR
         R5["DataevalShift Run"]
         R6["NrtkRobustness Run"]
         R7["XaitkExplainable Run"]
+        R8["DataevalSufficiency Run"]
     end
 
     R1 -->|"extract()"| Rec1["DataevalCleaningRecord<br>(duplicates, outliers, ...)"]
@@ -722,6 +723,7 @@ flowchart LR
     R5 -->|"extract()"| Rec5["DataevalShiftRecord<br>(drift tests, OOD stats)"]
     R6 -->|"extract()"| Rec6["NrtkRobustnessRecord<br>(per-theta metric values)"]
     R7 -->|"extract()"| Rec7["XaitkExplainableRecord<br>(saliency stats per map)"]
+    R8 -->|"extract()"| Rec8["DataevalSufficiencyRecord<br>(learning-curve steps)"]
 
     subgraph "AnalyticsStore.write()"
         Rec1 --> W[Auto-populate RunRecord]
@@ -731,6 +733,7 @@ flowchart LR
         Rec5 --> W
         Rec6 --> W
         Rec7 --> W
+        Rec8 --> W
     end
 
     W --> P["StorageBackend"]
@@ -743,7 +746,8 @@ flowchart LR
         P --> T5["dataeval_shift/"]
         P --> T6["nrtk_robustness/"]
         P --> T7["xaitk_explainable/"]
-        P --> T7["runs/"]
+        P --> T8["dataeval_sufficiency/"]
+        P --> T9["runs/"]
     end
 ```
 

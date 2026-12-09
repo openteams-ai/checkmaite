@@ -30,6 +30,7 @@ from checkmaite.core._utils import (
     requires_optional_dependency,
     set_device,
 )
+from checkmaite.core.analytics_store._schema import BaseRecord
 from checkmaite.core.capability_core import (
     Capability,
     CapabilityConfigBase,
@@ -39,11 +40,11 @@ from checkmaite.core.capability_core import (
     TDataset,
     TModel,
 )
-from checkmaite.core.metric_keys import resolve_metric_key
+from checkmaite.core.metric_keys import resolve_metric_key, undefined_to_none
 from checkmaite.core.report import InlineTextReport
 from checkmaite.core.report import _gradient as gd
 from checkmaite.core.report._markdown import MarkdownOutput
-from checkmaite.core.report._plotting_utils import temp_image_file
+from checkmaite.core.report._plotting_utils import COLORS, REPORT_RC, temp_image_file
 
 logger = logging.getLogger(__name__)
 
@@ -149,9 +150,41 @@ class DataevalSufficiencyOutputs(CapabilityOutputsBase):
     sufficiency_plot: Image
 
 
+class DataevalSufficiencyRecord(BaseRecord, table_name="dataeval_sufficiency"):
+    """Record for one step of a DataevalSufficiency learning curve.
+
+    One record per training-set size measured. The target fields repeat on
+    every row; ``target_dataset_size`` is None when no estimate was possible.
+    """
+
+    dataset_id: str
+    step: int
+    measurement: float | None  # None when the metric was undefined (NaN/inf) at this step
+    target_metric_name: str
+    target_metric_value: float
+    target_dataset_size: int | None = None
+
+
 class DataevalSufficiencyRun(CapabilityRunBase[DataevalSufficiencyConfig, DataevalSufficiencyOutputs]):
     config: DataevalSufficiencyConfig
     outputs: DataevalSufficiencyOutputs
+
+    def extract(self) -> list[DataevalSufficiencyRecord]:
+        """Extract one record per measured step of the target metric."""
+        outputs = self.outputs
+        table = outputs.sufficiency_table
+        return [
+            DataevalSufficiencyRecord(
+                run_uid=self.run_uid,
+                dataset_id=self.dataset_metadata[0]["id"],
+                step=int(step),
+                measurement=undefined_to_none(float(measurement)),
+                target_metric_name=outputs.target_metric_name,
+                target_metric_value=self.config.target_metric_value,
+                target_dataset_size=outputs.target_dataset_size,
+            )
+            for step, measurement in zip(table["step"], table[outputs.target_metric_name], strict=True)
+        ]
 
     # The order is important
     @requires_optional_dependency("gradient", install_hint=CHECKMAITE_PLUGINS_UNSUPPORTED_INSTALL_HINT)
@@ -553,7 +586,7 @@ class DataevalSufficiencyBase(
                     "target_metric_name": metric_name,
                     "target_dataset_size": None,
                     "sufficiency_table": output.to_dataframe(),
-                    "sufficiency_plot": self._create_plot_image(metric_name, steps, measurements),
+                    "sufficiency_plot": self._create_plot_image(metric_name, steps, measurements, target=target_value),
                 }
             )
 
@@ -577,7 +610,9 @@ class DataevalSufficiencyBase(
                 "target_metric_name": metric_name,
                 "target_dataset_size": target_dataset_size,
                 "sufficiency_table": output.to_dataframe(),
-                "sufficiency_plot": self._create_plot_image(metric_name, steps, measurements, proj_steps, proj_values),
+                "sufficiency_plot": self._create_plot_image(
+                    metric_name, steps, measurements, proj_steps, proj_values, target=target_value
+                ),
             }
         )
 
@@ -588,20 +623,24 @@ class DataevalSufficiencyBase(
         measurements: np.ndarray,
         proj_steps: np.ndarray | None = None,
         proj_values: np.ndarray | None = None,
+        *,
+        target: float | None = None,
     ) -> Image:
-        fig, ax = plt.subplots()
-
-        ax.plot(steps, measurements, color="orange", marker="o", label="Measurements")
-        if proj_steps is not None and proj_values is not None:
-            ax.plot(proj_steps, proj_values, color="red", marker="*", label="Predictions")
-
-        ax.set_xlabel("Dataset size")
-        ax.set_ylabel(f"{metric_name}")
-        ax.legend()
-        ax.grid()
-
         buf = io.BytesIO()
-        fig.savefig(buf, format="png", bbox_inches="tight")
+        with plt.rc_context(REPORT_RC):
+            fig, ax = plt.subplots(figsize=(7, 4.5))
+            ax.plot(steps, measurements, color=COLORS["primary"], marker="o", linewidth=2, label="Measured")
+            if proj_steps is not None and proj_values is not None:
+                ax.plot(
+                    proj_steps, proj_values, color=COLORS["highlight"], linestyle="--", marker=".", label="Projected"
+                )
+            if target is not None:
+                ax.axhline(target, color=COLORS["fail"], linestyle=":", linewidth=1.5, label=f"Target ({target:g})")
+            ax.set_title("Learning Curve")
+            ax.set_xlabel("Training set size")
+            ax.set_ylabel(metric_name)
+            ax.legend(frameon=False)
+            fig.savefig(buf, format="png")
         buf.seek(0)
         image = PILImage.open(buf)
         image.load()

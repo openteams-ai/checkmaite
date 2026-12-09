@@ -158,8 +158,8 @@ def test_bias_output(fake_ic_dataset_cifar10_metadata):
     assert output.outputs.balance.image_metadata is None
 
     assert output.outputs.diversity.factors.to_dicts() == [
-        {"Diversity Index": pytest.approx(0.759259), "Factor": "class_label"},
-        {"Diversity Index": 0.0, "Factor": "batch_id"},
+        {"Diversity Index": pytest.approx(0.759259), "Factor": "class_label", "Low Diversity": False},
+        {"Diversity Index": 0.0, "Factor": "batch_id", "Low Diversity": True},
     ]
     assert output.outputs.diversity.classwise.shape == (7, 4)
 

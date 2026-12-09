@@ -8,6 +8,9 @@ from modelmaite.object_detection import DetectionTarget
 from checkmaite.core.object_detection.dataeval_feasibility_capability import (
     DataevalFeasibility,
     DataevalFeasibilityConfig,
+    DataevalFeasibilityOutputs,
+    DataevalFeasibilityRun,
+    DatasetHealthStats,
     _extract_instance_crops,
 )
 from checkmaite.core.report._gradient import HAS_GRADIENT
@@ -150,6 +153,39 @@ class TestExtractInstanceCrops:
 
         assert len(crops) == 1
         assert crops[0].shape == (3, 32, 32)
+
+
+def test_report_uses_class_names_from_index2label():
+    outputs = DataevalFeasibilityOutputs(
+        ber_upper=0.2,
+        ber_lower=0.1,
+        num_instances=20,
+        num_classes=2,
+        class_confusion=np.array([[8, 2], [1, 9]]),
+        confusion_labels=[0, 1],
+        health_stats=DatasetHealthStats(
+            num_classes=2,
+            small_object_ratio=0.0,
+            truncated_bbox_ratio=0.0,
+            overlap_image_ratio=0.0,
+            warnings=[],
+        ),
+    )
+    run = DataevalFeasibilityRun(
+        capability_id="DataevalFeasibility",
+        config=DataevalFeasibilityConfig(),
+        dataset_metadata=[{"id": "pets", "index2label": {0: "cat", 1: "dog"}}],
+        model_metadata=[],
+        metric_metadata=[],
+        outputs=outputs,
+    )
+
+    content = run.collect_md_report(threshold=0.5).content
+
+    assert "| cat | 0.200 |" in content
+    assert "| dog | 0.100 |" in content
+    assert "| cat | 20.0% | dog(2/10) |" in content
+    assert "| dog | 10.0% | cat(1/10) |" in content
 
 
 class TestDataevalFeasibilityCapability:

@@ -1,6 +1,10 @@
 import logging
 from typing import Any
 
+import dataeval_plots as dep
+import maite.protocols.generic as gen
+import matplotlib.figure
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pydantic
@@ -11,7 +15,7 @@ from dataeval.shift import DriftMMD, DriftOutput, DriftUnivariate, OODKNeighbors
 from pydantic import Field
 
 from checkmaite.core._common.feature_extractor import load_feature_extractor, pca_projector
-from checkmaite.core._types import Device, ModelSpec, TorchvisionModelSpec
+from checkmaite.core._types import Device, Image, ModelSpec, TorchvisionModelSpec, _to_image
 from checkmaite.core._utils import (
     CHECKMAITE_PLUGINS_UNSUPPORTED_INSTALL_HINT,
     deprecated,
@@ -31,8 +35,13 @@ from checkmaite.core.capability_core import (
 from checkmaite.core.report import InlineTextReport
 from checkmaite.core.report import _gradient as gd
 from checkmaite.core.report._markdown import MarkdownOutput
+from checkmaite.core.report._plotting_utils import temp_image_file
 
 logger = logging.getLogger(__name__)
+
+# Flagged images shown as thumbnails, and rows in the report's flagged-image table.
+OOD_PREVIEW_COUNT = 8
+OOD_TABLE_LIMIT = 50
 
 
 class DataevalShiftConfig(CapabilityConfigBase):
@@ -73,6 +82,12 @@ class DataevalShiftOODKNNOutput(CapabilityOutputsBase):
     feature_score: np.ndarray | None
 
 
+def top_ood_indices(is_ood: np.ndarray, instance_score: np.ndarray) -> list[int]:
+    """Indices of flagged images, highest OOD score first."""
+    flagged = np.flatnonzero(is_ood)
+    return flagged[np.argsort(-instance_score[flagged], kind="stable")].tolist()
+
+
 class DataevalShiftOODOutputs(CapabilityOutputsBase):
     ood_knn: DataevalShiftOODKNNOutput
 
@@ -80,6 +95,10 @@ class DataevalShiftOODOutputs(CapabilityOutputsBase):
 class DataevalShiftOutputs(CapabilityOutputsBase):
     drift: DataevalShiftDriftOutputs
     ood: DataevalShiftOODOutputs
+    # Report-only thumbnail grids of the top flagged images, keyed by OOD method. Rendered at
+    # run time because reports do not have the dataset. A method is missing when nothing was
+    # flagged or its preview could not be rendered.
+    ood_previews: dict[str, Image] = Field(default_factory=dict)
 
 
 class DataevalShiftRecord(BaseRecord, table_name="dataeval_shift"):
@@ -229,7 +248,7 @@ class DataevalShiftRun(CapabilityRunBase[DataevalShiftConfig, DataevalShiftOutpu
 
         md.add_section_divider()
 
-        collect_ood_md(md, outputs.ood, dataset_ids=dataset_ids)
+        collect_ood_md(md, outputs.ood, dataset_ids=dataset_ids, previews=outputs.ood_previews)
 
         md.add_provenance(self)
 
@@ -311,11 +330,12 @@ class DataevalShiftBase(Capability[DataevalShiftOutputs, TDataset, TModel, TMetr
         """
         dataset_1 = datasets[0]
         dataset_2 = datasets[1]
-        return DataevalShiftOutputs.model_validate(
-            {
-                "drift": self._run_drift(dataset_1=dataset_1, dataset_2=dataset_2, config=config),
-                "ood": self._run_ood(dataset_1=dataset_1, dataset_2=dataset_2, config=config),
-            }
+        drift = self._run_drift(dataset_1=dataset_1, dataset_2=dataset_2, config=config)
+        ood = self._run_ood(dataset_1=dataset_1, dataset_2=dataset_2, config=config)
+        return DataevalShiftOutputs(
+            drift=drift,
+            ood=ood,
+            ood_previews=_ood_previews(dataset_2, ood),
         )
 
     def _run_drift(
@@ -446,6 +466,44 @@ class DataevalShiftBase(Capability[DataevalShiftOutputs, TDataset, TModel, TMetr
         return DataevalShiftOODOutputs.model_validate(
             {name: detector.predict(emb_2).data() for name, detector in detectors.items()}
         )
+
+
+def _ood_previews(dataset: gen.Dataset[Any, Any, Any], ood: DataevalShiftOODOutputs) -> dict[str, Image]:
+    """Thumbnail grid per OOD method, skipping methods with nothing flagged or a failed preview."""
+    previews = {}
+    for method, output in ood:
+        try:
+            preview = _ood_preview(dataset, output.is_ood, output.instance_score)
+        except Exception:  # noqa: BLE001 - previews are best-effort
+            # Thumbnails are best-effort; never lose the drift and OOD results over them.
+            logger.warning("OOD thumbnail preview for %s failed; continuing without it.", method, exc_info=True)
+            continue
+        if preview is not None:
+            previews[method] = preview
+    return previews
+
+
+def _ood_preview(dataset: gen.Dataset[Any, Any, Any], is_ood: np.ndarray, instance_score: np.ndarray) -> Image | None:
+    """Thumbnail grid of the top flagged images, labelled with index and score, or None."""
+    idxs = top_ood_indices(is_ood, instance_score)[:OOD_PREVIEW_COUNT]
+    if not idxs:
+        return None
+    per_row = min(4, len(idxs))
+    rows = -(-len(idxs) // per_row)
+    fig = dep.plot(
+        dataset,
+        backend="matplotlib",  # always a Figure, whatever the user's default dataeval_plots backend
+        indices=idxs,
+        images_per_row=per_row,
+        figsize=(3 * per_row, 3.3 * rows),
+        show_metadata=["index", "score"],
+        additional_metadata=[{"index": i, "score": f"{instance_score[i]:.3f}"} for i in idxs],
+    )
+    if not isinstance(fig, matplotlib.figure.Figure):
+        raise TypeError(f"Expected a matplotlib Figure from dataeval_plots, got {type(fig).__name__}")
+    plt.close(fig)  # closed figures still save; avoids leaking open figures per run
+    # Convert here, not in output validation, so a conversion failure stays inside the caller's try.
+    return _to_image(fig)
 
 
 def collect_drift(
@@ -660,7 +718,13 @@ def collect_drift_md(
         for field_name, d in drift_fields.items()
     ]
     md.add_table(
-        headers=["Method", "Has drifted?", "Test statistic", "P-value", "Features drifted"],
+        headers=[
+            "Method",
+            "Has drifted?",
+            "Test statistic",
+            "P-value (KS/CVM: mean over features)",
+            "Features drifted",
+        ],
         rows=rows,
     )
 
@@ -670,6 +734,7 @@ def collect_ood_md(
     ood_outputs: DataevalShiftOODOutputs,
     *,
     dataset_ids: list[str],
+    previews: dict[str, Image] | None = None,
 ) -> None:
     """Generate Markdown content for OOD detection results.
 
@@ -685,7 +750,10 @@ def collect_ood_md(
         `instance_scores`, and `feature_scores`.
     dataset_ids : list[str]
         A list containing the IDs of the two datasets.
+    previews : dict[str, Image] or None
+        Thumbnail grids of the top flagged images, keyed by OOD method.
     """
+    previews = previews or {}
     ood_fields = {
         field_name: {
             "is_ood": field_value.is_ood,
@@ -737,6 +805,44 @@ def collect_ood_md(
         for idx, ood_output in enumerate(ood_outputs)
     ]
     md.add_table(
-        headers=["Method", "OOD Count", "OOD Percent", "Threshold"],
+        headers=["Method", "OOD Count", "OOD Percent", "Threshold (approx.)"],
         rows=rows,
     )
+    md.add_text(
+        "Threshold is approximate: DataEval does not report the true threshold, so this is the lowest score among "
+        "the flagged images, or the highest score overall when none are flagged."
+    )
+
+    for method, output in ood_outputs:
+        if not isinstance(output, DataevalShiftOODKNNOutput):
+            continue
+        ranked = top_ood_indices(output.is_ood, output.instance_score)
+        if not ranked:
+            continue
+        md.add_subsection(heading=f"Flagged Images ({method})")
+        shown = min(len(ranked), OOD_PREVIEW_COUNT)
+        listed = min(len(ranked), OOD_TABLE_LIMIT)
+        preview = previews.get(method)
+        if preview is not None:
+            md.add_text(
+                f"Top {shown} of {len(ranked)} flagged images in {dataset_ids[1]} by OOD score; "
+                + (
+                    f"all {len(ranked)} are listed in the table below."
+                    if listed == len(ranked)
+                    else f"the top {listed} are listed in the table below."
+                )
+            )
+            # Photo thumbnails: JPEG is several times smaller than PNG here; charts stay PNG.
+            md.add_embedded_image(
+                temp_image_file(preview.convert("RGB"), suffix=".jpg"),
+                alt_text=f"Top OOD images ({method})",
+                remove_source=True,
+            )
+        else:
+            md.add_text("Thumbnails unavailable for this run.")
+        if listed < len(ranked):
+            md.add_text(f"Showing top {listed} of {len(ranked)} flagged images.")
+        md.add_table(
+            headers=["Rank", "Image index", "OOD score"],
+            rows=[[str(rank), str(i), f"{output.instance_score[i]:.6f}"] for rank, i in enumerate(ranked[:listed], 1)],
+        )
