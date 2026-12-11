@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Analytics stores on S3, GCS and Azure now write each table file directly under its final `.parquet` key. Before, every store wrote a `.tmp` file and then renamed it, which on an object store is a copy plus a delete. These object stores show an object only once its upload completes, and every key is unique, so a reader still never sees a partial file. Writes there no longer copy or delete objects. Every other filesystem, local disk included, still writes a `.tmp` file and renames it, since it may show a file while it is still being written.
+
+### Fixed
+- Writing to an analytics store on S3 no longer fails once a table already has files. Polars wrote the `.tmp` object, but fsspec renamed it using a cached listing of the table that did not include it, so the rename raised `FileNotFoundError`. Reads ignore the `.parquet.tmp` objects these failed writes left behind, and they can be deleted.
+
 ## [0.9.0] - 2026-12-09
 
 ### Added

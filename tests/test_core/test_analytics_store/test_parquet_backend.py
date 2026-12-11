@@ -2,10 +2,17 @@ from pathlib import Path
 
 import polars as pl
 import pytest
+from fsspec import AbstractFileSystem
+from fsspec.implementations.local import LocalFileSystem
+from fsspec.implementations.memory import MemoryFileSystem
 
 from checkmaite.core.analytics_store._schema import BaseRecord, RunRecord
 from checkmaite.core.analytics_store._storage import StorageWriteReceipt
-from checkmaite.core.analytics_store._storage._parquet import ParquetBackend
+from checkmaite.core.analytics_store._storage._parquet import (
+    _OBJECT_STORE_PROTOCOLS,
+    ParquetBackend,
+    _is_object_store,
+)
 
 
 class MetricRecord(BaseRecord, table_name="metrics"):
@@ -591,3 +598,47 @@ def test_a_failed_write_leaves_no_file_that_breaks_later_writes(tmp_path: Path, 
     backend.write([record])
     assert backend.query_sql("SELECT COUNT(*) AS n FROM maite_evaluation").item() == 1
     assert list((tmp_path / "maite_evaluation").glob("*.parquet.tmp"))  # left behind, never read
+
+
+def test_local_write_renames_completed_tmp_file(backend: ParquetBackend, mocker) -> None:
+    """A local store writes each file under a ``.tmp`` name and renames it once complete.
+
+    Readers ignore ``.tmp`` files, so a crashed or concurrent write never exposes a truncated
+    ``.parquet`` file.
+    """
+    rename = mocker.spy(type(backend.path), "rename")
+    backend.write([_metric(run_uid="r1")])
+    backend.write([_metric(run_uid="r2")])
+
+    renamed = [(call.args[0].name, call.args[1].name) for call in rename.call_args_list]
+    assert renamed, "local writes must go through rename"
+    assert all(src == f"{dst}.tmp" for src, dst in renamed)
+    table_files = [path.name for path in (backend.path / "metrics").iterdir()]
+    assert not [name for name in table_files if name.endswith(".tmp")]
+    assert len(table_files) == 2
+
+
+class _AliasedObjectStore(AbstractFileSystem):
+    protocol = ("gcs", "gs")
+
+
+def test_only_object_stores_skip_the_tmp_rename() -> None:
+    """Only filesystems registering an S3, GCS or Azure protocol write final keys directly.
+
+    The match uses every protocol the filesystem class registers, so aliases count. Local disk
+    and any filesystem not on the list, such as ``memory://``, keep the ``.tmp`` + rename write,
+    since such a filesystem may show a file while it is still being written.
+    """
+    assert _is_object_store(_AliasedObjectStore())
+    assert not _is_object_store(LocalFileSystem())
+    assert not _is_object_store(MemoryFileSystem())
+
+
+def test_object_store_protocols_match_the_supported_remote_stores() -> None:
+    """The direct-write list is the jobs layer's list of supported remote stores.
+
+    Core keeps its own copy so it doesn't import the jobs layer; this keeps the two in sync.
+    """
+    from checkmaite.jobs._store import REMOTE_ARTIFACT_STORE_PROTOCOLS
+
+    assert _OBJECT_STORE_PROTOCOLS == REMOTE_ARTIFACT_STORE_PROTOCOLS

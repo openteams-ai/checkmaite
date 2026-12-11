@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 
 import polars as pl
+from fsspec import AbstractFileSystem
 from upath import UPath
 
 from checkmaite.core.analytics_store._schema import BaseRecord
@@ -15,6 +16,16 @@ _RUNS_EVENT_KEY = [*_RUNS_BASE_KEY, "run_event_id"]
 _RUN_VERSIONS_KEY = ["run_uid", "kind", "name"]
 # Tables the store fills itself; they describe runs and hold no capability payload.
 _STORE_TABLES = frozenset({"runs", "run_versions"})
+# Object stores whose new objects become visible only once their upload completes, so a table
+# file can be written directly under its final key. Matches the remote protocols in
+# ``checkmaite.jobs._store.REMOTE_ARTIFACT_STORE_PROTOCOLS``; core does not import the jobs layer.
+_OBJECT_STORE_PROTOCOLS = frozenset({"s3", "s3a", "gs", "gcs", "abfs", "az"})
+
+
+def _is_object_store(fs: AbstractFileSystem) -> bool:
+    """Whether ``fs`` is an S3, GCS or Azure filesystem, from the protocols its class registers."""
+    protocols = {fs.protocol} if isinstance(fs.protocol, str) else set(fs.protocol)
+    return not protocols.isdisjoint(_OBJECT_STORE_PROTOCOLS)
 
 
 def _existing_keys(existing_lf: pl.LazyFrame, keys: list[str], batch: pl.DataFrame) -> pl.DataFrame:
@@ -265,11 +276,25 @@ class ParquetBackend:
             timestamp = int(time.time() * 1000)
             output_file = output_dir / f"{timestamp}_{uuid.uuid4().hex[:8]}.parquet"
             output_file_str = str(output_file)
-            # Written under a name reads ignore, then renamed, so a crashed or concurrent
-            # write never leaves a truncated file that would make every later read fail.
-            partial_file = output_dir / f"{output_file.name}.tmp"
-            batch.write_parquet(str(partial_file), storage_options=(self._storage_options or None))
-            partial_file.rename(output_file)
+            if _is_object_store(output_file.fs):
+                # S3, GCS and Azure show a new object only once its upload completes, and the
+                # key is unique, so write it directly: their "rename" is a copy plus delete.
+                # Don't rename here: Polars writes through its own client, so fsspec's cached
+                # listing of the table misses the new object, and renaming it raised
+                # FileNotFoundError without contacting the store. Clear that cache so the next
+                # write's scan sees this file.
+                batch.write_parquet(output_file_str, storage_options=(self._storage_options or None))
+                output_file.fs.invalidate_cache(output_dir.path)
+            else:
+                # Any other filesystem, local disk included, may show a file while it is being
+                # written, so write it under a name reads ignore and rename it once complete: a
+                # crashed or concurrent write then never leaves a truncated file that breaks
+                # every later read. Clear any cached listing first so the rename can find the
+                # file Polars wrote; on local disk this does nothing.
+                partial_file = output_dir / f"{output_file.name}.tmp"
+                batch.write_parquet(str(partial_file), storage_options=(self._storage_options or None))
+                partial_file.fs.invalidate_cache(output_dir.path)
+                partial_file.rename(output_file)
 
             if table_name not in _STORE_TABLES and "run_uid" in batch.columns:
                 run_uids = batch.get_column("run_uid").drop_nulls().unique().to_list()

@@ -145,6 +145,8 @@ dev = [
     "pytest-mock>=3.6.1",                            # arbitrary
     "pypdf>=4.0.0",                                  # arbitrary, used to assert PDF structure in reporting tests
     "pyarrow>=18.0.0",                               # necessary, first with Python 3.13 wheels (numpy 2 since 16); Parquet cache codec tests (tests/test_core/test_cache.py)
+    "s3fs>=2023.1.0",                                # necessary, exercises the S3 analytics-store implementation
+    "moto[server,s3]>=5.1.0",                        # necessary, Apache-2.0 S3-compatible test server
     # This is not needed by us, but required to avoid a critical vulnerability warning
     # See https://gitlab.jatic.net/jatic/reference-implementation/reference-implementation/-/issues/201#note_176213 for details
     "virtualenv>=21.14.9",                           # necessary lower pin, CVEs in <21.14.9 (DSOR-2-H-2, #799)
