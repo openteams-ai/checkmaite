@@ -21,11 +21,18 @@ __all__ = ["numeric_value", "resolve_metric_key", "undefined_to_none"]
 def numeric_value(value: Any) -> float | None:
     """Return ``value`` as a float, or ``None`` if it is not a single number.
 
-    Tensors and arrays with one element, NumPy scalars and Python numbers are
-    numbers. Booleans, strings, ``None`` and anything with several elements
-    are not.
+    Tensors with one element, 0-d NumPy arrays, NumPy scalars and Python
+    numbers are numbers. Booleans, strings, ``None``, NumPy arrays with at
+    least one dimension and anything with several elements are not.
+
+    A NumPy array with a dimension is an array output even when it holds one
+    value, such as a per-class AP array on a single-class dataset: ``float()``
+    would convert it (with only a deprecation warning), so it is rejected by
+    type rather than by size.
     """
     if value is None or isinstance(value, (bool, np.bool_, str, bytes)):
+        return None
+    if isinstance(value, np.ndarray) and value.ndim >= 1:
         return None
     try:
         return float(value)

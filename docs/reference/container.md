@@ -262,6 +262,9 @@ metrics:
 A mapping is treated as a nested object only when its keys are `_class` and,
 optionally, `args`.
 
+CheckMAITE's metric factories can be named directly as a `class`. The
+[metrics reference](metrics.md) gives an example for each one.
+
 The resolved device is passed as a `device` argument to model constructors that
 accept one (or accept `**kwargs`), unless the plan already sets it. Dataset,
 metric, and nested-object constructors never receive it.

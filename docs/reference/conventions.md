@@ -217,3 +217,25 @@ deterministic dataset for DataEval runs.
   and tools that rely on datum-level metrics will need to compute them within
   their test stage classes by iterating through the dataset and computing the
   metric on a "Dataset" with only a single datum in it.
+
+### Object detection mAP backend
+
+CheckMAITE's mAP metrics wrap torchmetrics' `MeanAveragePrecision` with its
+`faster_coco_eval` backend.
+
+- `faster_coco_eval` gives the same numbers as the default pycocotools backend,
+  and was about 4.5× faster with half the peak memory on 5,000 COCO-sized
+  images. The backend is not part of any metric ID, since it does not change
+  results.
+- `coco_map_torch_metric_factory` and `map_torch_metric_factory` compute every
+  output from torchmetrics' `extended_summary` precision and recall arrays, the
+  way pycocotools' `summarize()` does, rather than from torchmetrics' summary
+  keys. The results then do not depend on the backend's summary keys, which are
+  wrong in some cases: the pycocotools backend returns `map = -1` when the
+  largest max-detections limit is not 100.
+- The tests check the results against pycocotools itself. pycocotools is not a
+  direct dependency of CheckMAITE; it is installed through `nrtk`.
+- CheckMAITE requires `torchmetrics>=1.3.2`, above the program standards'
+  1.0.0. `extended_summary` needs 1.1.0 and `backend=` needs 1.2.0, so 1.2.0 is
+  the lowest version that works. 1.3.2 adds margin: it includes torchmetrics'
+  fixes to the summary keys.

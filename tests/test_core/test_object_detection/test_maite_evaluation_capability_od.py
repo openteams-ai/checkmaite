@@ -10,8 +10,14 @@ from checkmaite.core.object_detection.maite_evaluation_capability import (
     MaiteEvaluationConfig,
     MaiteEvaluationRun,
 )
-from checkmaite.core.object_detection.metrics import multiclass_map50_torch_metric_factory
+from checkmaite.core.object_detection.metrics import (
+    COCO_MAP_KEYS,
+    coco_map_torch_metric_factory,
+    map_torch_metric_factory,
+    multiclass_map50_torch_metric_factory,
+)
 from checkmaite.core.report._gradient import HAS_GRADIENT
+from tests.conftest import FakeODDataset, FakeODModel
 from tests.report_assertions import assert_inline_markdown_report
 
 
@@ -519,3 +525,95 @@ def test_multiclass(fake_od_model_default, fake_od_dataset_default):
     )
 
     assert output.outputs.metrics[metric.metadata["id"]].class_metrics is not None
+
+
+def test_coco_map(fake_od_model_default, fake_od_dataset_default):
+    metric = coco_map_torch_metric_factory()
+    config = MaiteEvaluationConfig(metric_keys={metric.metadata["id"]: "map"})
+    capability = MaiteEvaluation()
+
+    def run():
+        return capability.run(
+            use_cache=True,
+            models=[fake_od_model_default],
+            metrics=[metric],
+            datasets=[fake_od_dataset_default],
+            config=config,
+        )
+
+    output = run()
+    record = output.outputs.metrics[metric.metadata["id"]]
+    assert record.overall_metric_name == "map"
+    assert list(record.result)[: len(COCO_MAP_KEYS)] == list(COCO_MAP_KEYS)
+    # Undefined values (no small objects in the fake dataset) stay None in the
+    # result and are left out of the scalars; arrays are kept in the result only.
+    assert record.result["map_small"] is None
+    assert set(record.scalar_values) == {k for k in COCO_MAP_KEYS if record.result[k] is not None}
+    assert len(record.result["pr_curve_iou50"]) == 101
+
+    # Arrays are not records yet (they will be once metrics can declare what
+    # they mean); the scalars are, and the report renders.
+    assert {r.output_key for r in output.extract()} == set(record.scalar_values)
+    output.collect_md_report(threshold=0.5)
+
+    # The arrays survive the result cache.
+    cached = run().outputs.metrics[metric.metadata["id"]]
+    assert cached.scalar_values == record.scalar_values
+    for key in ("ap_by_iou", "classes", "ap_per_class", "pr_curve_iou75"):
+        np.testing.assert_allclose(np.asarray(cached.result[key]), np.asarray(record.result[key]))
+
+
+def _assert_arrays_are_not_scalars(output, metric, array_keys):
+    """One-element array outputs stay in `result` and out of the scalars, records and report."""
+    record = output.outputs.metrics[metric.metadata["id"]]
+    for key in array_keys:
+        assert isinstance(record.result[key], np.ndarray), key
+        assert record.result[key].shape == (1,), key
+        assert key not in record.scalar_values, key
+    assert {r.output_key for r in output.extract()} == set(record.scalar_values)
+    output.collect_md_report(threshold=0.5)
+    return record
+
+
+def test_single_iou_threshold_arrays_are_not_scalars(fake_od_model_default, fake_od_dataset_default):
+    # The tutorial's configuration: one IoU threshold makes `iou_thresholds` and `ap_by_iou` one-element arrays.
+    metric = map_torch_metric_factory(iou_thresholds=(0.75,))
+    output = MaiteEvaluation().run(
+        use_cache=False,
+        models=[fake_od_model_default],
+        metrics=[metric],
+        datasets=[fake_od_dataset_default],
+        config=MaiteEvaluationConfig(metric_keys={metric.metadata["id"]: "map"}),
+    )
+    record = _assert_arrays_are_not_scalars(output, metric, ("iou_thresholds", "ap_by_iou"))
+    assert "map" in record.scalar_values
+
+
+def test_single_class_arrays_are_not_scalars(fake_od_dataset_default):
+    # One class makes `classes`, `ap_per_class` and `ar_per_class` one-element arrays.
+    box = [301.84, 74.94, 351.46, 226.38]
+    target = DetectionTarget(boxes=torch.tensor([box]), labels=torch.tensor([3]), scores=torch.tensor([1.0]))
+    images = [fake_od_dataset_default[i][0] for i in range(len(fake_od_dataset_default))]
+    dataset = FakeODDataset(
+        images=images,
+        targets=[target] * len(images),
+        datum_metadata=[{"id": f"single_class_{i}"} for i in range(len(images))],
+        dataset_metadata={"id": "single_class_dataset", "index2label": {3: "cherry"}},
+    )
+    model = FakeODModel(
+        model_metadata={"id": "single_class_model", "index2label": {3: "cherry"}},
+        prediction_data=[
+            DetectionTarget(boxes=torch.tensor([box]), labels=torch.tensor([3]), scores=torch.tensor([0.9]))
+        ],
+    )
+    metric = coco_map_torch_metric_factory()
+    output = MaiteEvaluation().run(
+        use_cache=False,
+        models=[model],
+        metrics=[metric],
+        datasets=[dataset],
+        config=MaiteEvaluationConfig(metric_keys={metric.metadata["id"]: "map"}),
+    )
+    record = _assert_arrays_are_not_scalars(output, metric, ("classes", "ap_per_class", "ar_per_class"))
+    assert record.result["classes"].tolist() == [3]  # the class id, which must not be reported as a metric value
+    assert record.scalar_values["map"] == pytest.approx(1.0)

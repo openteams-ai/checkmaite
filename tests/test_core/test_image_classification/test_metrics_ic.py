@@ -10,9 +10,6 @@ from checkmaite.core.image_classification.metrics import (
 )
 
 
-@pytest.mark.filterwarnings(
-    "ignore:The ``compute`` method of metric MulticlassAccuracy was called before the ``update`` method:UserWarning"
-)
 def test_ic_accuracy_defaults() -> None:
     accuracy_metric = accuracy_multiclass_torch_metric_factory(num_classes=12, average="micro")
 
@@ -20,13 +17,11 @@ def test_ic_accuracy_defaults() -> None:
 
     assert accuracy_metric._ic_metric.average == "micro"
 
-    # Assert that the wrapper class compute returns a dictionary with correct return key and underlying metric's initial compute result
-    assert accuracy_metric.compute()["accuracy"] == accuracy_metric._ic_metric.compute()
+    # With no data the metric is undefined: torchmetrics would return 0, the wrapper refuses.
+    with pytest.raises(MetricInputDataError, match="before any images"):
+        accuracy_metric.compute()
 
 
-@pytest.mark.filterwarnings(
-    "ignore:The ``compute`` method of metric MulticlassF1Score was called before the ``update`` method:UserWarning"
-)
 def test_ic_f1score_defaults() -> None:
     f1score_metric = f1score_multiclass_torch_metric_factory(num_classes=12, average="macro")
 
@@ -34,8 +29,9 @@ def test_ic_f1score_defaults() -> None:
 
     assert f1score_metric._ic_metric.average == "macro"
 
-    # Assert that the wrapper class compute returns a dictionary with correct return key and underlying metric's initial compute result
-    assert f1score_metric.compute()["f1_score"] == f1score_metric._ic_metric.compute()
+    # With no data the metric is undefined: torchmetrics would return 0, the wrapper refuses.
+    with pytest.raises(MetricInputDataError, match="before any images"):
+        f1score_metric.compute()
 
 
 def test_calculate_accuracy_micro(fake_ic_dataset_default, fake_ic_model_default):

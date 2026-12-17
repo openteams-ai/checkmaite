@@ -13,13 +13,30 @@ from checkmaite.core.metric_keys import numeric_value, resolve_metric_key, undef
         (np.float32(0.25), 0.25),
         (torch.tensor(0.75), 0.75),
         (torch.tensor([0.125]), 0.125),
+        (np.array(0.375), 0.375),  # a 0-d array is a single number
     ],
 )
 def test_numeric_value_accepts_single_numbers(value, expected):
     assert numeric_value(value) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("value", [None, True, np.bool_(False), "0.5", b"1", torch.tensor([0.1, 0.2]), [0.5], {"a": 1}])
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        True,
+        np.bool_(False),
+        "0.5",
+        b"1",
+        torch.tensor([0.1, 0.2]),
+        [0.5],
+        {"a": 1},
+        # An array output stays an array even when it holds one value, such as a single class's AP.
+        np.array([0.5]),
+        np.array([[0.5]]),
+        np.array([3], dtype=np.int64),
+    ],
+)
 def test_numeric_value_rejects_everything_else(value):
     assert numeric_value(value) is None
 

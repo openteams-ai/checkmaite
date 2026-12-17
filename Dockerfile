@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 
-ARG UBUNTU_IMAGE=docker.io/library/ubuntu:24.04@sha256:f610ab94648195aa356059f5b41d6085c9d4d903c072430cdd1af7bdb646106b
-ARG CUDA_UBUNTU_IMAGE=docker.io/nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04@sha256:4d242f206abc4b9588a6506cce2d88932cc879849395aae3785075179718cc49
-ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.9.24@sha256:816fdce3387ed2142e37d2e56e1b1b97ccc1ea87731ba199dc8a25c04e4997c5
+ARG UBUNTU_IMAGE=docker.io/library/ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18
+ARG CUDA_UBUNTU_IMAGE=docker.io/nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04@sha256:14d94b039cb94bbd5da559f303b46bc4b0d5d6c24ab1a9d7b186e566ed3400dc
+ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.13.8@sha256:5cc1805e2426484abca4ad46ea783bab281fdb225fd82d8ce6d66a81254bac85
 
 # Base digests do not pin packages downloaded later from a moving archive.
 # Every apt operation therefore resolves against this one Ubuntu archive
@@ -10,7 +10,7 @@ ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.9.24@sha256:816fdce3387ed2142e37d2e56e1b1b97
 # until the timestamp is deliberately moved forward. Both products use Ubuntu
 # 24.04: UBI 9 and 10 carry HIGH findings that Red Hat has not fixed. The
 # refresh procedure is in docs/development/container_maintenance.md.
-ARG UBUNTU_SNAPSHOT=20261209T150000Z
+ARG UBUNTU_SNAPSHOT=20261217T120000Z
 
 FROM ${UV_IMAGE} AS uv
 

@@ -27,7 +27,7 @@ repos:
       additional_dependencies: ['.[toml]']
       args: [-c, pyproject.toml, -r, src]  # pull config from pyproject.toml and only scan `src`
   - repo: https://github.com/astral-sh/uv-pre-commit
-    rev: '0.9.24'  # keep in sync with the uv version pinned in .gitlab-ci.yml
+    rev: '0.13.8'  # keep in sync with the uv version pinned in .gitlab-ci.yml
     hooks:
     - id: uv-lock
       args: [--check]  # verify uv.lock is up to date without modifying it
@@ -36,26 +36,29 @@ repos:
     hooks:
     - id: markdownlint-cli2  # check-only; see header for why there is no --fix
       files: ^(docs/.*\.md|README\.md)$
+      # Without a pin, nodeenv installs the newest Node release, which can be a
+      # prerelease (e.g. 27.0.0-alpha) that nodeenv 1.10 cannot parse. `lts` skips those.
+      language_version: lts
   - repo: local
     hooks:
-       - id: check-conda-lock
-         name: check conda-lock      
-         language: python
-         entry: python scripts/check_conda_lock.py
-         pass_filenames: false
-         additional_dependencies: ['conda-lock>=3,<5']
+      - id: check-conda-lock
+        name: check conda-lock      
+        language: python
+        entry: python scripts/check_conda_lock.py
+        pass_filenames: false
+        additional_dependencies: ['conda-lock>=3,<5']
 
-       # NOTE: invoked as plain `python`, NOT `uv run python`. pre-commit runs this
-       # hook over parallel file batches; a project-env runner (`uv run`) would try
-       # to create `.venv` concurrently on a cold CI runner and the parallel env
-       # builds can clobber each other mid-install. The script is pure-stdlib
-       # (re/sys/tokenize/dataclasses) and needs nothing from the project env, so
-       # plain `python` is correct and creates no venv to race on. If this script
-       # ever grows real dependencies, add them via `language: python` +
-       # `additional_dependencies` (see check-conda-lock above), not `uv run`.
-       - id: check-linter-ignore
-         name: 'Check for non-specific linter ignores'
-         entry: python scripts/check_bare_pyright_ignore.py
-         types: [python]
-         language: system
-         exclude: check_bare_pyright_ignore.py|test_check_bare_pyright_ignore.py
+      # NOTE: invoked as plain `python`, NOT `uv run python`. pre-commit runs this
+      # hook over parallel file batches; a project-env runner (`uv run`) would try
+      # to create `.venv` concurrently on a cold CI runner and the parallel env
+      # builds can clobber each other mid-install. The script is pure-stdlib
+      # (re/sys/tokenize/dataclasses) and needs nothing from the project env, so
+      # plain `python` is correct and creates no venv to race on. If this script
+      # ever grows real dependencies, add them via `language: python` +
+      # `additional_dependencies` (see check-conda-lock above), not `uv run`.
+      - id: check-linter-ignore
+        name: 'Check for non-specific linter ignores'
+        entry: python scripts/check_bare_pyright_ignore.py
+        types: [python]
+        language: system
+        exclude: check_bare_pyright_ignore.py|test_check_bare_pyright_ignore.py

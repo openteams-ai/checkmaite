@@ -56,9 +56,14 @@ uses modelmaite's ByteTrack wrapper around a torchvision detector, which needs
 
 `checkmaite.core.multiobject_tracking.MaiteEvaluation` scores a MOT model on an
 annotated dataset, the same way the object-detection and image-classification
-`MaiteEvaluation` capabilities do. The built-in metric, computed with
-[py-motmetrics](https://github.com/cheind/py-motmetrics), reports MOTA, MOTP,
-IDF1 and the number of identity switches. MOTP follows
+`MaiteEvaluation` capabilities do. CheckMAITE has two tracking metrics:
+
+- `clear_mot_metrics_factory()`, computed with
+  [py-motmetrics](https://github.com/cheind/py-motmetrics), reports MOTA, MOTP,
+  IDF1 and the number of identity switches.
+- `hota_metrics_factory()` reports HOTA and its parts; see [HOTA](#hota) below.
+
+MOTP follows
 the motmetrics convention: the mean IoU *distance* (1 - IoU) of matched boxes,
 so lower is better. A score that is undefined for the evaluation is left out of
 the results, such as MOTP when the tracker matched nothing; if MOTA is undefined
@@ -123,9 +128,74 @@ run.outputs.metrics
 The metric returns several numbers, so MAITE Evaluation highlights one only if
 `metric_keys` names it.
 
+### HOTA
+
+HOTA (Higher Order Tracking Accuracy) is the headline metric of current tracking
+benchmarks such as MOTChallenge, KITTI and DanceTrack. It combines how well
+objects are detected and how well their identities are kept over time, which
+MOTA and IDF1 each weight very unevenly:
+
+- **DetA** (detection accuracy) is TP / (TP + FN + FP).
+- **AssA** (association accuracy) is, averaged over true positives, how much of
+  the ground-truth track and the predicted track that were matched cover the same
+  frames. Identity switches and fragmented tracks lower it.
+- **HOTA** is the geometric mean of the two, sqrt(DetA × AssA).
+
+Each is computed at 19 IoU thresholds, 0.05 to 0.95, and averaged. HOTA is
+computed by a port of [TrackEval](https://github.com/JonathonLuiten/TrackEval)'s
+HOTA metric, the reference implementation by the metric's authors, and its
+results match TrackEval's.
+
+```python
+from checkmaite.core.multiobject_tracking.metrics import hota_metrics_factory
+
+metric = hota_metrics_factory()
+config = MaiteEvaluationConfig(metric_keys={metric.metadata["id"]: "hota"})
+run = MaiteEvaluation().run(
+    models=[person_tracker], datasets=[dataset], metrics=[metric], config=config
+)
+```
+
+Each value is between 0 and 1, and higher is better. The results are:
+
+- `hota`, `deta` and `assa`: HOTA, DetA and AssA, averaged over the IoU
+  thresholds.
+- `loca`: the mean IoU of the matched boxes.
+- `detre` and `detpr`: detection recall and precision.
+- `assre` and `asspr`: association recall and precision.
+- `hota_0` and `loca_0`: HOTA and LocA at the lowest IoU threshold,
+  TrackEval's `HOTA(0)` and `LocA(0)`.
+- `iou_thresholds`, and `hota_by_iou`, `deta_by_iou`, `assa_by_iou` and
+  `loca_by_iou`: the IoU thresholds, and the value at each one.
+
+The per-threshold values are kept in the run results but not shown in reports.
+To use other thresholds, pass them: `hota_metrics_factory([0.5])` scores at IoU
+0.5 only. Published HOTA figures use the default thresholds.
+
+Two TrackEval conventions are kept so numbers stay comparable. At a threshold
+where nothing matched, AssA is 0 and LocA is 1, and both values count in the
+averages. A tracker that predicts nothing, or only false positives, scores 0.
+If the dataset has no ground truth and the tracker predicts nothing, HOTA is
+undefined and the evaluation fails with an error.
+
+### What the tracking metrics don't do
+
+Both metrics are generic, class-agnostic tracking evaluation, not the
+MOTChallenge devkit protocol, so scores on MOTChallenge data differ from the
+official leaderboard:
+
+- **Classes:** boxes are matched regardless of class, and every ground-truth
+  box counts. Keep only the classes you want to score, as above.
+- **Distractors:** the devkit removes predictions that match distractor classes,
+  such as static or reflected people, before scoring. Here they count as false
+  positives, or as matches if they are in the ground truth you loaded.
+- **Ignored regions:** predictions inside regions the annotators marked as
+  ignored are not removed.
+
+Devkit-faithful evaluation is tracked in
+[checkmaite#742](https://gitlab.jatic.net/jatic/orchestration-interoperability/checkmaite/-/issues/742).
 Predictions with track ID `-1`, which MAITE reserves for untracked detections,
-are not scored. MOTChallenge distractor classes and ignored regions are not
-handled, so scores on MOTChallenge data differ from the official leaderboard.
+are not scored by either metric.
 
 ## Supported formats
 

@@ -9,10 +9,16 @@ EXPECTED_PROTOCOL_ENTRY_POINTS: dict[str, frozenset[str]] = {
         {
             "checkmaite_TorchODMetric",
             "checkmaite_TorchODMultiClassMap50",
+            "checkmaite_TorchODMapMetric",
         }
     ),
     "maite.protocols.image_classification.Metric": frozenset({"checkmaite_TorchICMulticlassMetric"}),
-    "maite.protocols.multiobject_tracking.Metric": frozenset({"checkmaite_MotMetricsTrackingMetric"}),
+    "maite.protocols.multiobject_tracking.Metric": frozenset(
+        {
+            "checkmaite_MotMetricsTrackingMetric",
+            "checkmaite_HotaTrackingMetric",
+        }
+    ),
     "maite.protocols.object_detection.DataLoader": frozenset({"checkmaite_YoloDetectionDataLoader"}),
     "maite.protocols.image_classification.DataLoader": frozenset({"checkmaite_YoloClassificationDataLoader"}),
     "maite.protocols.object_detection.Model": frozenset({"checkmaite_RayObjectDetectionClient"}),

@@ -32,6 +32,11 @@
 
     Command line, environment variables, and run-plan format for batch runs.
 
+- [__Metrics__ :octicons-arrow-right-24:](metrics.md)
+
+    What each metric factory measures, when to use it, and how to name it in a
+    run plan.
+
 - [__System requirements__ :octicons-arrow-right-24:](system_requirements.md)
 
     Hardware, supported architectures, and internet access for the Python library.

@@ -41,6 +41,7 @@ dependencies = [
     "nrtk[pybsm]==1.1.0",
     "xaitk-saliency[maite]>=0.16.0",   # necessary lower pin: first release with the MAITE interop that replaces xaitk-jatic (xaitk-jatic#284)
     # external deps
+    "faster-coco-eval>=1.8,<2",        # torchmetrics' faster OD mAP backend (same numbers as pycocotools); tested with 1.8.1
     "fsspec>=2023.1.0",                # arbitrary, required for cloud storage support
     "universal-pathlib>=0.3.8",        # arbitrary, required for cloud storage support
     "ipython>=8.13",                    # necessary, rendering Markdown reports
@@ -59,7 +60,7 @@ dependencies = [
     "ray[serve]>=2.9.0",               # necessary for Ray Serve endpoint deployment
     "scikit-learn>=1.5.2",             # program standards floor, required for embeddings
     "torch>=2.2.0",                    # necessary lower pin (at least >=2.2.0 for security)
-    "torchmetrics>=1.0.0",             # program standards floor, required for metric computation
+    "torchmetrics>=1.3.2,!=1.6.1,!=1.6.2,!=1.6.3",  # necessary lower pin: OD mAP factories need MeanAveragePrecision(extended_summary=True) (1.1.0) and the faster_coco_eval backend (1.2.0); 1.3.2 chosen for margin (program standards floor is 1.0.0). 1.6.1-1.6.3 excluded: their top-k accuracy squeezes away the batch dimension of a one-image batch and raises IndexError
     "torchvision>=0.17.0",             # arbitrary, required for models
     "smqtk-core>=0.21.0",              # necessary lower pin for compatibility with pydantic
 ]
@@ -181,12 +182,14 @@ constraint-dependencies = [
 [project.entry-points."maite.protocols.object_detection.Metric"]
 checkmaite_TorchODMetric = "checkmaite.core.object_detection.metrics:TorchODMetric"
 checkmaite_TorchODMultiClassMap50 = "checkmaite.core.object_detection.metrics:TorchODMultiClassMap50"
+checkmaite_TorchODMapMetric = "checkmaite.core.object_detection.metrics:TorchODMapMetric"
 
 [project.entry-points."maite.protocols.image_classification.Metric"]
 checkmaite_TorchICMulticlassMetric = "checkmaite.core.image_classification.metrics:TorchICMulticlassMetric"
 
 [project.entry-points."maite.protocols.multiobject_tracking.Metric"]
 checkmaite_MotMetricsTrackingMetric = "checkmaite.core.multiobject_tracking.metrics:MotMetricsTrackingMetric"
+checkmaite_HotaTrackingMetric = "checkmaite.core.multiobject_tracking.metrics:HotaTrackingMetric"
 
 [project.entry-points."maite.protocols.object_detection.DataLoader"]
 checkmaite_YoloDetectionDataLoader = "checkmaite.core.object_detection.dataset_loaders:YoloDetectionDataLoader"

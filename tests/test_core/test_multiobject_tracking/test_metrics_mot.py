@@ -6,7 +6,9 @@ from checkmaite.core.multiobject_tracking.metrics import (
     MetricInputDataError,
     MotMetricsTrackingMetric,
     clear_mot_metrics_factory,
+    hota_metrics_factory,
 )
+from checkmaite.metrics.multiobject_tracking import MIN_IOU_THRESHOLD
 from tests.test_core.test_multiobject_tracking.conftest import (
     DEFAULT_MOT_DATASET_TARGETS,
     DEFAULT_MOT_DATUM_METADATAS,
@@ -15,6 +17,7 @@ from tests.test_core.test_multiobject_tracking.conftest import (
     EXPECTED_MOT_MOTA,
     EXPECTED_MOT_MOTP,
     EXPECTED_MOT_NUM_SWITCHES,
+    FakeFrameTracks,
     FakeMOTTarget,
     frame_tracks,
 )
@@ -112,6 +115,71 @@ def test_duplicate_video_id_raises():
         update_with_defaults(metric)
 
 
+_BATCH_FACTORIES = pytest.mark.parametrize(
+    ("factory", "key"), [(clear_mot_metrics_factory, "mota"), (hota_metrics_factory, "hota")], ids=["clear", "hota"]
+)
+
+
+def _bad_video() -> FakeMOTTarget:
+    return FakeMOTTarget(frame_tracks=DEFAULT_MOT_MODEL_PREDICTIONS[1].frame_tracks[:1])  # one frame short
+
+
+@_BATCH_FACTORIES
+@pytest.mark.parametrize(
+    ("make_batch", "match"),
+    [
+        # The second video is malformed.
+        (
+            lambda: ([DEFAULT_MOT_MODEL_PREDICTIONS[0], _bad_video()], DEFAULT_MOT_DATUM_METADATAS),
+            "frame targets",
+        ),
+        # The second video's metadata has no id.
+        (lambda: (DEFAULT_MOT_MODEL_PREDICTIONS, [{"id": "video_0"}, {"name": "video_1"}]), "has no 'id'"),
+        # Both videos claim the same id.
+        (lambda: (DEFAULT_MOT_MODEL_PREDICTIONS, [{"id": "video_0"}, {"id": "video_0"}]), "more than once"),
+    ],
+    ids=["bad_frames", "missing_id", "duplicate_id"],
+)
+def test_rejected_batch_counts_nothing(factory, key, make_batch, match):
+    """A batch that fails on its second video must not keep its first."""
+    preds, metadatas = make_batch()
+    metric = factory()
+    with pytest.raises(MetricInputDataError, match=match):
+        metric.update(preds, DEFAULT_MOT_DATASET_TARGETS, metadatas)
+    with pytest.raises(MetricInputDataError, match="before any videos"):
+        metric.compute()
+
+    # The first video's id was not taken, and the metric gives the clean result.
+    update_with_defaults(metric)
+    expected = factory()
+    update_with_defaults(expected)
+    assert metric.compute()[key] == pytest.approx(expected.compute()[key])
+
+
+@_BATCH_FACTORIES
+def test_batch_reusing_an_accumulated_id_counts_nothing(factory, key):
+    metric = factory()
+    metric.update([DEFAULT_MOT_MODEL_PREDICTIONS[0]], [DEFAULT_MOT_DATASET_TARGETS[0]], [{"id": "video_0"}])
+    before = metric.compute()[key]
+
+    with pytest.raises(MetricInputDataError, match="already accumulated"):
+        metric.update(
+            DEFAULT_MOT_MODEL_PREDICTIONS[::-1],
+            DEFAULT_MOT_DATASET_TARGETS[::-1],
+            [{"id": "video_1"}, {"id": "video_0"}],
+        )
+
+    assert metric.compute()[key] == pytest.approx(before)
+    # video_1 was not taken by the rejected batch.
+    metric.update([DEFAULT_MOT_MODEL_PREDICTIONS[1]], [DEFAULT_MOT_DATASET_TARGETS[1]], [{"id": "video_1"}])
+
+
+@_BATCH_FACTORIES
+def test_metadata_that_is_not_a_mapping_raises(factory, key):
+    with pytest.raises(MetricInputDataError, match="has no 'id'"):
+        factory().update(DEFAULT_MOT_MODEL_PREDICTIONS, DEFAULT_MOT_DATASET_TARGETS, ["video_0", "video_1"])
+
+
 def test_batch_length_mismatch_raises():
     with pytest.raises(MetricInputDataError, match="differ in length"):
         make_metric().update(
@@ -142,6 +210,32 @@ def test_negative_ground_truth_track_id_raises():
     pred = [FakeMOTTarget(frame_tracks=[frame_tracks([[0.0, 0.0, 10.0, 10.0]], [1])])]
     with pytest.raises(MetricInputDataError, match="negative track_ids"):
         make_metric().update(pred, bad_gt, [{"id": "v"}])
+
+
+def _one_object_with_far_false_positive(fp_id: int) -> tuple[list[FakeMOTTarget], list[FakeMOTTarget]]:
+    """One ground-truth object over three frames, predicted correctly, plus a false positive far away."""
+    gt = [FakeMOTTarget(frame_tracks=[frame_tracks([[0.0, 0.0, 10.0, 10.0]], [1])] * 3)]
+    pred = [
+        FakeMOTTarget(
+            frame_tracks=[frame_tracks([[0.0, 0.0, 10.0, 10.0], [200.0, 200.0, 210.0, 210.0]], [5, fp_id])] * 3
+        )
+    ]
+    return pred, gt
+
+
+def test_false_positive_scored_with_valid_id():
+    pred, gt = _one_object_with_far_false_positive(11)
+    metric = make_metric()
+    metric.update(pred, gt, [{"id": "v"}])
+    assert metric.compute()["mota"] == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("fp_id", [-2, -999])
+def test_prediction_track_ids_below_minus_one_raise(fp_id):
+    """Only -1 means unconfirmed; dropping other negative ids would hide false positives and raise MOTA."""
+    pred, gt = _one_object_with_far_false_positive(fp_id)
+    with pytest.raises(MetricInputDataError, match="below -1"):
+        make_metric().update(pred, gt, [{"id": "v"}])
 
 
 def test_non_finite_boxes_raise():
@@ -205,10 +299,21 @@ def test_empty_frames_are_valid():
 
 
 def test_invalid_constructor_arguments_raise():
-    with pytest.raises(ValueError, match="iou_threshold"):
-        make_metric(iou_threshold=0.0)
+    for iou_threshold in (0.0, 1e-12, MIN_IOU_THRESHOLD / 10, 1.5):
+        with pytest.raises(ValueError, match="iou_threshold"):
+            make_metric(iou_threshold=iou_threshold)
     with pytest.raises(ValueError, match="return_key"):
         make_metric(return_key="hota")
+
+
+def test_smallest_threshold_does_not_match_disjoint_boxes():
+    """Below about 1e-12 the IoU distance cut-off reaches 1, so boxes that do not overlap would match."""
+    gt = [FakeMOTTarget(frame_tracks=[frame_tracks([[0.0, 0.0, 10.0, 10.0]], [1])])]
+    pred = [FakeMOTTarget(frame_tracks=[frame_tracks([[500.0, 500.0, 510.0, 510.0]], [5])])]
+    metric = make_metric(iou_threshold=MIN_IOU_THRESHOLD)
+    metric.update(pred, gt, [{"id": "v"}])
+
+    assert metric.compute()["mota"] == pytest.approx(-1.0)  # 1 miss + 1 FP over 1 gt box
 
 
 def test_factory_defaults_and_id_stability():
@@ -335,12 +440,11 @@ def test_ragged_boxes_raise_as_metric_input_errors():
         make_metric().update([bad], gt, [{"id": "v"}])
 
 
-@pytest.mark.skipif(not hasattr(np, "asfarray"), reason="motmetrics.distances.iou_matrix needs np.asfarray (NumPy < 2)")
-def test_iou_distance_matrix_matches_motmetrics_iou_matrix():
+def test_iou_distance_matrix_matches_motmetrics_iou_matrix(motmetrics_reference):
     """The NumPy 2 replacement returns exactly what motmetrics' own iou_matrix does."""
-    import motmetrics as mm
+    mm = motmetrics_reference
 
-    from checkmaite.core.multiobject_tracking.metrics import _iou_distance_matrix
+    from checkmaite.metrics.multiobject_tracking import _iou_distance_matrix
 
     rng = np.random.default_rng(0)
     gt = np.hstack([rng.uniform(0, 50, (6, 2)), rng.uniform(1, 20, (6, 2))])
@@ -415,3 +519,181 @@ def test_compute_never_returns_non_finite_values():
         metric.update([FakeMOTTarget(frame_tracks=pred_frames)], [FakeMOTTarget(frame_tracks=gt_frames)], [{"id": "v"}])
         for value in metric.compute().values():
             assert value is None or np.isfinite(value)
+
+
+# --- Parity with py-motmetrics ------------------------------------------------
+#
+# The reference below calls motmetrics directly: its own ``iou_matrix`` on
+# (x, y, w, h) boxes and its own accumulators, sharing no conversion code with
+# the wrapper. Every metric in ``motmetrics.metrics.motchallenge_metrics`` is
+# compared.
+
+PARITY_TOL = 1e-9
+
+
+@pytest.fixture
+def motmetrics_reference(monkeypatch: pytest.MonkeyPatch):
+    """motmetrics, with the ``np.asfarray`` that its 1.4.0 ``iou_matrix`` needs and NumPy 2 removed."""
+    import motmetrics as mm
+
+    if not hasattr(np, "asfarray"):
+        monkeypatch.setattr(np, "asfarray", lambda a, dtype=np.float64: np.asarray(a, dtype=dtype), raising=False)
+    return mm
+
+
+def _frame(boxes, ids) -> FakeFrameTracks:
+    ids = np.asarray(ids, dtype=np.int64)
+    return FakeFrameTracks(
+        boxes=np.asarray(boxes, dtype=np.float64).reshape(-1, 4),
+        labels=np.zeros(len(ids), dtype=np.int64),
+        scores=np.ones(len(ids)),
+        track_ids=ids,
+    )
+
+
+def _synthetic_video(seed: int, n_frames: int = 30, n_objects: int = 6) -> tuple[FakeMOTTarget, FakeMOTTarget]:
+    """Moving objects with entries and exits, box jitter, misses, false positives,
+    identity switches and unconfirmed (-1) predictions. Returns (prediction, target)."""
+    rng = np.random.default_rng(seed)
+    start = rng.integers(0, n_frames // 2, n_objects)
+    life = rng.integers(n_frames // 3, n_frames, n_objects)
+    pos = rng.uniform(0, 400, (n_objects, 2))
+    vel = rng.normal(0, 4, (n_objects, 2))
+    size = rng.uniform(20, 80, (n_objects, 2))
+    pred_id = {o: 100 + o for o in range(n_objects)}
+    gt_frames, pred_frames = [], []
+    for f in range(n_frames):
+        gb, gi, pb, pi = [], [], [], []
+        for o in range(n_objects):
+            if not start[o] <= f < start[o] + life[o]:
+                continue
+            xy = pos[o] + vel[o] * f
+            box = np.r_[xy, xy + size[o]]
+            gb.append(box)
+            gi.append(o + 1)
+            if f == start[o] + life[o] // 2 and o % 3 == 0:
+                pred_id[o] = 500 + o  # identity switch
+            if rng.random() < 0.1:
+                continue  # miss
+            pb.append(box + rng.normal(0, 0.07, 4) * np.r_[size[o], size[o]])
+            pi.append(pred_id[o])
+        for k in range(rng.poisson(0.6)):  # short-lived false-positive tracks
+            xy = rng.uniform(0, 400, 2)
+            pb.append(np.r_[xy, xy + rng.uniform(20, 80, 2)])
+            pi.append(900 + k + 10 * (f // 5))
+        if rng.random() < 0.3:  # unconfirmed detection
+            xy = rng.uniform(0, 400, 2)
+            pb.append(np.r_[xy, xy + 30])
+            pi.append(-1)
+        gt_frames.append(_frame(gb, gi))
+        pred_frames.append(_frame(pb, pi))
+    return FakeMOTTarget(frame_tracks=pred_frames), FakeMOTTarget(frame_tracks=gt_frames)
+
+
+def _multi_video_sample() -> tuple[list[FakeMOTTarget], list[FakeMOTTarget]]:
+    pairs = [_synthetic_video(seed) for seed in (1, 2, 3)]
+    return [p for p, _ in pairs], [t for _, t in pairs]
+
+
+def _checkmaite(preds, targets, names, iou_threshold: float = 0.5) -> dict:
+    metric = clear_mot_metrics_factory(iou_threshold=iou_threshold, metric_names=tuple(names))
+    metric.update(preds, targets, [{"id": f"video_{i}"} for i in range(len(preds))])
+    return dict(metric.compute())
+
+
+def _motmetrics(mm, preds, targets, names, iou_threshold: float = 0.5, *, keep_unconfirmed: bool = False) -> dict:
+    """motmetrics' OVERALL row, except MOTP (see below)."""
+
+    def xywh(b: np.ndarray) -> np.ndarray:
+        return np.c_[b[:, :2], b[:, 2:] - b[:, :2]]
+
+    accumulators = []
+    # MOTP's pooled definition, sum of match distances / number of matches, is
+    # motmetrics' MOTP over all videos' frames run as one sequence (ids offset
+    # per video so they cannot collide). motmetrics' OVERALL MOTP is the same
+    # number unless a video has no matches, when it is NaN.
+    pooled = mm.MOTAccumulator(auto_id=True)
+    for v, (pred, target) in enumerate(zip(preds, targets, strict=True)):
+        acc = mm.MOTAccumulator(auto_id=True)
+        for pf, tf in zip(pred.frame_tracks, target.frame_tracks, strict=True):
+            keep = np.ones(len(pf.track_ids), bool) if keep_unconfirmed else pf.track_ids >= 0
+            hyp_ids = pf.track_ids[keep]
+            d = mm.distances.iou_matrix(xywh(tf.boxes), xywh(pf.boxes[keep]), max_iou=1 - iou_threshold)
+            acc.update(tf.track_ids.tolist(), hyp_ids.tolist(), d)
+            offset = 10**9 * (v + 1)
+            pooled.update((tf.track_ids + offset).tolist(), (hyp_ids + offset).tolist(), d)
+        accumulators.append(acc)
+    host = mm.metrics.create()
+    metrics = list(dict.fromkeys([*names, "motp"]))
+    overall = host.compute_many(accumulators, metrics=metrics, generate_overall=True).loc["OVERALL"]
+    out = {name: float(overall[name]) for name in metrics}
+    out["motp_overall_row"] = out["motp"]
+    out["motp"] = float(host.compute(pooled, metrics=["motp"], return_dataframe=False)["motp"])
+    return out
+
+
+def _assert_matches(got: dict, ref: dict, names) -> None:
+    for name in names:
+        expected = ref[name]
+        if not np.isfinite(expected):
+            assert got[name] is None, f"{name}: motmetrics gives {expected}, CheckMAITE {got[name]}"
+        else:
+            assert got[name] == pytest.approx(expected, abs=PARITY_TOL), name
+
+
+@pytest.mark.parametrize("iou_threshold", [0.5, 0.75])
+def test_matches_motmetrics_on_multi_video_sample(motmetrics_reference, iou_threshold):
+    """Three synthetic videos, every MOTChallenge metric, including the multi-video MOTP."""
+    mm = motmetrics_reference
+    names = list(mm.metrics.motchallenge_metrics)
+    preds, targets = _multi_video_sample()
+
+    ref = _motmetrics(mm, preds, targets, names, iou_threshold)
+    # Every video has matches, so the pooled MOTP is motmetrics' own OVERALL MOTP.
+    assert ref["motp"] == pytest.approx(ref["motp_overall_row"], abs=PARITY_TOL)
+    _assert_matches(_checkmaite(preds, targets, names, iou_threshold), ref, names)
+
+
+def test_multi_video_motp_matches_motmetrics_when_a_video_has_no_matches(motmetrics_reference):
+    """A video without predictions makes motmetrics' OVERALL MOTP NaN; CheckMAITE gives the pooled MOTP."""
+    mm = motmetrics_reference
+    names = list(mm.metrics.motchallenge_metrics)
+    preds, targets = _multi_video_sample()
+    preds[1] = FakeMOTTarget(frame_tracks=[_frame([], []) for _ in targets[1].frame_tracks])
+
+    ref = _motmetrics(mm, preds, targets, names)
+    assert np.isnan(ref["motp_overall_row"])
+    _assert_matches(_checkmaite(preds, targets, names), ref, names)
+
+
+def test_iou_exactly_at_threshold_matches_like_motmetrics(motmetrics_reference):
+    """IoU == threshold is a match in motmetrics; a pair just under it is not."""
+    mm = motmetrics_reference
+    names = [*mm.metrics.motchallenge_metrics, "num_matches"]
+    # IoU 100 / 200 = 0.5 exactly for track 1; 100 / 201 for track 2.
+    targets = [FakeMOTTarget(frame_tracks=[_frame([[0, 0, 10, 10], [100, 100, 110, 110]], [1, 2])] * 5)]
+    preds = [FakeMOTTarget(frame_tracks=[_frame([[0, 0, 10, 20], [100, 100, 110, 120.1]], [7, 8])] * 5)]
+
+    ref = _motmetrics(mm, preds, targets, names)
+    got = _checkmaite(preds, targets, names)
+    _assert_matches(got, ref, names)
+    assert got["num_matches"] == 5
+    assert got["num_misses"] == 5
+
+
+def test_unconfirmed_predictions_match_motmetrics_without_them(motmetrics_reference):
+    """-1 predictions, alone in a frame or beside confirmed ones, score as if they were absent."""
+    mm = motmetrics_reference
+    names = list(mm.metrics.motchallenge_metrics)
+    preds, targets = _multi_video_sample()
+    # A frame holding only unconfirmed predictions, one of them on a ground-truth box.
+    gt_frame = targets[0].frame_tracks[10]
+    preds[0].frame_tracks[10] = _frame([gt_frame.boxes[0], [1, 1, 30, 30]], [-1, -1])
+    n_unconfirmed = sum(int((f.track_ids == -1).sum()) for p in preds for f in p.frame_tracks)
+    assert n_unconfirmed > 2  # the sample also has -1s beside confirmed predictions
+
+    ref = _motmetrics(mm, preds, targets, names)
+    _assert_matches(_checkmaite(preds, targets, names), ref, names)
+    # Fed to motmetrics as an ordinary track, -1 would change the numbers.
+    as_a_track = _motmetrics(mm, preds, targets, ["num_false_positives"], keep_unconfirmed=True)
+    assert as_a_track["num_false_positives"] > ref["num_false_positives"]

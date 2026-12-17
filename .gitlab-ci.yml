@@ -219,7 +219,7 @@ stages:
     - *start_diagnostics
     - export PATH=${HOME}/.local/bin:${PATH}
     - pip install --upgrade pip
-    - pip install --user -U uv==0.9.24
+    - pip install --user -U uv==0.13.8
     - python --version
     - pip --version
     - uv --version
@@ -411,7 +411,7 @@ pages: # this must be named "pages" to get GitLab to run "pages:deploy"
     - *git_config
     - export PATH=${HOME}/.local/bin:${PATH}
     - pip install --upgrade pip
-    - pip install --user "uv==0.9.24" "twine==6.2.0" "check-wheel-contents==0.6.3"
+    - pip install --user "uv==0.13.8" "twine==6.2.0" "check-wheel-contents==0.6.3"
     - python --version
     - uv --version
     - twine --version

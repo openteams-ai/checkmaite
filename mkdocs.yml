@@ -74,6 +74,7 @@ nav:  # navigation links on sidebar
     - reference/index.md
     - Glossary: reference/glossary.md
     - Batch container: reference/container.md
+    - Metrics: reference/metrics.md
     - System requirements: reference/system_requirements.md
     - Conventions: reference/conventions.md
     - Job backend configuration: development/job_submission/configure_job_backend.md

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `coco_map_torch_metric_factory()` (in `checkmaite.core.object_detection.metrics`) computes box mAP as the COCO benchmark does: mAP@[.5:.95], mAP@50, mAP@75, AR at 1/10/100 detections, and AP and AR by object size. It also returns AP by IoU threshold, AP and AR per class, and PR curves at IoU 0.5 and 0.75.
+- `map_torch_metric_factory()` does the same with the IoU thresholds, recall grid and max detections you choose, such as IoU 0.75 only.
+- Image classification factories for macro precision, macro recall and top-k accuracy.
+- `TorchICMulticlassMetric(..., preds_as="scores")` passes every class's score to the wrapped metric, so metrics such as top-k accuracy, AUROC and calibration error work. It accepts any torchmetrics multiclass metric, not only accuracy-style ones. The default, `preds_as="labels"`, works as before.
+- `hota_metrics_factory()` computes HOTA, the headline metric of current tracking benchmarks, with its detection (DetA), association (AssA) and localization (LocA) parts, overall and at each IoU threshold. It is a port of TrackEval's HOTA, so it needs no new dependency, and its results match TrackEval's.
+- The metric wrappers and factories now live in `checkmaite.metrics.<task>`. The old `checkmaite.core.<task>.metrics` paths still work, including in container run plans.
+
+### Changed
+- **Breaking:** `map50_torch_metric_factory()` and `multiclass_map50_torch_metric_factory()` use COCO's 101-point recall grid instead of 11 points, so their mAP@50 matches COCO's. Their numbers and metric ids change, so their results are not comparable with earlier runs.
+- CheckMAITE requires torchmetrics 1.3.2 or later (was 1.0.0), for the new mAP factories.
+- Image classification metrics reject a batch with NaN or infinite values, or a target without a single highest value, such as all zeros, with `MetricInputDataError`. Before, such a target silently counted as class 0. Existing accuracy and F1 results and metric ids are otherwise unchanged.
+
 ## [0.9.1] - 2026-12-11
 
 ### Changed
