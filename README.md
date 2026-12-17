@@ -177,11 +177,6 @@ Guides](https://openteams-ai.github.io/checkmaite/how-to/index.html) &
 [Tutorials](https://openteams-ai.github.io/checkmaite/tool-usage/index.html)
 that will help get new users up to speed on the available functionality.
 
-## Roadmap
-
-Planned features and releases for the next six months are in
-[ROADMAP.md](ROADMAP.md).
-
 ## Contributing
 
 The `CheckMAITE` team welcomes contributions of all forms - questions,

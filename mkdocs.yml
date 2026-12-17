@@ -90,7 +90,6 @@ nav:  # navigation links on sidebar
     - Adding an evaluation task: development/adding_a_task.md
     - Releasing: RELEASING.md
     - Contributing: development/contributing.md
-  - Roadmap: roadmap.md
 markdown_extensions:
   - admonition  # enables callout boxes
   - attr_list

@@ -66,11 +66,6 @@ together and who leads each one.
 New to CheckMAITE? Start with the [Get started guide](get-started/index.md) for
 installation, a short code example, and the end-to-end API workflows.
 
-## Roadmap
-
-Planned features and releases for the next six months are on the
-[Roadmap](roadmap.md).
-
 ## About the JATIC program and CDAO
 
 The Joint AI Test Infrastructure Capability (JATIC) program develops software

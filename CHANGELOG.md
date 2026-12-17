@@ -106,7 +106,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Python 3.14 support with `uv` and pip, with 3.14 added to the uv CI test matrix (SR-4-G-1, #799). conda stays at 3.11–3.13: conda-forge `nrtk` 1.0.4 requires `simsimd <7`, and conda-forge only builds `simsimd` 7.x for Python 3.14. The containers stay on Python 3.12; their private runtime lock is re-locked for the wider Python range so it keeps matching the root lock.
-- `ROADMAP.md` with planned features and releases for CheckMAITE and the CheckMAITE UI through April 2027, also published as the Roadmap page of the docs (DR-2.2-H-3, #799).
 - A short, runnable code example in the README and Get started page, install instructions for pip, uv, Poetry, and conda from PyPI and from source, and the product tagline and needs statement on the README and docs home page (DR-2.2-H-1, #799).
 
 ### Removed
