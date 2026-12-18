@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.10.0] - 2026.12.18
 
 ### Added
 - `coco_map_torch_metric_factory()` (in `checkmaite.core.object_detection.metrics`) computes box mAP as the COCO benchmark does: mAP@[.5:.95], mAP@50, mAP@75, AR at 1/10/100 detections, and AP and AR by object size. It also returns AP by IoU threshold, AP and AR per class, and PR curves at IoU 0.5 and 0.75.

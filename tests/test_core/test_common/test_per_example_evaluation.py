@@ -617,6 +617,7 @@ def _sql(query: str, **runs: Any) -> str:
     return eval(query, {}, runs)  # noqa: S307
 
 
+@pytest.mark.usefixtures("tiny_shift_feature_extractor")  # the queries need Shift's table, not real embeddings
 def test_documented_per_example_queries_run(
     tmp_path, fake_ic_model_default, fake_od_model_default, fake_od_dataset_default, fake_od_metric_default
 ) -> None:

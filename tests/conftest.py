@@ -71,6 +71,29 @@ def tmp_cache_path(tmp_path):
         yield p
 
 
+def _as_float_rgb(image: torch.Tensor) -> torch.Tensor:
+    image = image.float()
+    return image.expand(3, -1, -1) if image.shape[0] == 1 else image[:3]
+
+
+@pytest.fixture
+def tiny_shift_feature_extractor(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make DataEval Shift embed images with a 48-D pooled-pixel extractor that has no weights to load.
+
+    For tests that need a Shift run (its tables, IDs or factors) but not meaningful embeddings: the
+    pretrained EfficientNet takes seconds per run locally and minutes on the CI runners.
+    test_dataeval_shift_capability.py still covers Shift with the real extractor.
+    """
+    from checkmaite.core._common import dataeval_shift_capability
+    from checkmaite.core._common.feature_extractor import FeatureExtractor
+
+    def load(model_spec: Any, device: torch.device) -> FeatureExtractor:
+        model = torch.nn.Sequential(torch.nn.AdaptiveAvgPool2d(4), torch.nn.Flatten(1))
+        return FeatureExtractor(model=model, transforms=_as_float_rgb, name="tiny", out_dim=48)
+
+    monkeypatch.setattr(dataeval_shift_capability, "load_feature_extractor", load)
+
+
 # TR-4-H-3/H-4: every test is `required` unless explicitly marked `optional`.
 @pytest.hookimpl(tryfirst=True)  # run before -m deselection
 def pytest_collection_modifyitems(items):

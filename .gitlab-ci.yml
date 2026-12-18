@@ -48,6 +48,16 @@ variables:
   GIT_CONFIG_VALUE_0: "$CI_PROJECT_DIR"
   MODEL_WEIGHTS_CACHE_SUFFIX: ""  # "-mr" in MR pipelines, set in workflow:rules
   AST_ENABLE_MR_PIPELINES: "true"
+  # Cap torch's OpenMP and the BLAS thread pools. They otherwise start one
+  # thread per host core, and the runner pods (no CPU quota, shared hosts)
+  # cannot run that many: CPU-bound tests then ran many times slower (a DataEval
+  # Shift test took minutes instead of seconds). The product containers set
+  # their own limits (docker/runtime/src/checkmaite_container/_runner.py).
+  CPU_THREAD_LIMIT: "4"
+  OMP_NUM_THREADS: "$CPU_THREAD_LIMIT"
+  MKL_NUM_THREADS: "$CPU_THREAD_LIMIT"
+  OPENBLAS_NUM_THREADS: "$CPU_THREAD_LIMIT"
+  NUMEXPR_NUM_THREADS: "$CPU_THREAD_LIMIT"
 
 
 stages:

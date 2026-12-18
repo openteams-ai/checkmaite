@@ -27,6 +27,10 @@ class _ODShift(DataevalShiftBase):
     task = "object_detection"
 
 
+# These tests check the per-example tables (datum IDs, factors, joins), not embedding quality.
+pytestmark = pytest.mark.usefixtures("tiny_shift_feature_extractor")
+
+
 class _AccessorODDataset(FakeODDataset):
     """A dataset with DataMAITE's metadata accessor, which must be preferred over reading datums."""
 
