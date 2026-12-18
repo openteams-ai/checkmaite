@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 import ray
 
+from checkmaite.core._common.per_example_evaluation import PerExampleMetric
 from checkmaite.core.analytics_store import AnalyticsStore, ParquetBackend, configure_provenance, reset_provenance
 from checkmaite.core.image_classification import MaiteEvaluation, MaiteEvaluationConfig
 from checkmaite.jobs import (
@@ -23,7 +24,7 @@ from checkmaite.jobs import (
     submit_capability,
 )
 from checkmaite.jobs.backends.ray import RegistryStatus
-from tests.test_jobs.fakes import OversizedReportTinyCapability, TinyCapability, TinyConfig, TinyDatasetCapability
+from tests.test_jobs.fakes import OversizedReportTinyCapability, TinyCapability, TinyConfig
 from tests.test_jobs.ray_test_utils import init_local_ray
 
 TEST_ARTIFACT_STORE_URI = str((Path.cwd() / ".checkmaite-test-artifacts").resolve())
@@ -70,6 +71,35 @@ def test_scoped_key_matches_worker_run_uid(fake_ic_model_default, fake_ic_datase
 
     assert run.versions == MaiteEvaluation.cache_versions()
     assert scoped_key == run.run_uid
+
+
+def test_scoped_key_names_the_per_example_metric_like_the_run(
+    fake_ic_model_default, fake_ic_dataset_default, fake_ic_metric_default
+):
+    # The worker's run UID hashes the per-example metric's ID, which names its schema version, so
+    # the dedupe key must too, or a retained job from before a schema bump would be reused.
+    class NextVersion(PerExampleMetric):
+        schema_version = PerExampleMetric.schema_version + 1
+
+    class NextVersionEvaluation(MaiteEvaluation):
+        def _per_example_metric(self, config):
+            return NextVersion()
+
+    run_kwargs = {
+        "models": [fake_ic_model_default],
+        "datasets": [fake_ic_dataset_default],
+        "metrics": [fake_ic_metric_default],
+        "config": MaiteEvaluationConfig(per_example=True),
+    }
+
+    for capability in (MaiteEvaluation(), NextVersionEvaluation()):
+        run = capability.run(**run_kwargs, use_cache=False)
+        assert run.config.per_example_metric_id is not None
+        assert RayJobBackend._compute_scoped_run_key(capability, run_kwargs) == run.run_uid
+
+    assert RayJobBackend._compute_scoped_run_key(MaiteEvaluation(), run_kwargs) != (
+        RayJobBackend._compute_scoped_run_key(NextVersionEvaluation(), run_kwargs)
+    )
 
 
 @pytest.fixture(scope="module", name="ray_runtime")
@@ -266,7 +296,7 @@ def test_submitted_ray_job_writes_provenance(local_ray: Path, fake_ic_dataset_de
     reset_provenance()
     configure_provenance(user_id="alice", workspace_id="workspace-a", environment="databricks")
     try:
-        capability = TinyDatasetCapability()
+        capability = TinyCapability()
 
         job = submit_capability(
             capability,
@@ -535,7 +565,7 @@ def test_submit_requires_explicit_backend_configuration() -> None:
 
 @pytest.mark.ray
 def test_submit_rejects_use_cache_true_even_with_matching_local_cache(local_ray: Path, fake_ic_dataset_default) -> None:
-    capability = TinyDatasetCapability()
+    capability = TinyCapability()
     config = TinyConfig(text="cached-repeat")
 
     cached_run = capability.run(datasets=[fake_ic_dataset_default], config=config, use_cache=True)

@@ -109,7 +109,21 @@ class OversizedReportTinyRun(TinyRun):
         )
 
 
+class TinyDataset:
+    """An empty dataset: tiny capabilities only read its metadata."""
+
+    metadata = {"id": "tiny-dataset"}
+
+    def __len__(self) -> int:
+        return 0
+
+    def __getitem__(self, index: int) -> Any:
+        raise IndexError(index)
+
+
 class TinyCapability(Capability[TinyOutputs, Any, Any, Any, TinyConfig]):
+    """Takes one dataset, as every capability takes a dataset or model; it defaults to a ``TinyDataset``."""
+
     task = "object_detection"
 
     _RUN_TYPE = TinyRun
@@ -123,7 +137,7 @@ class TinyCapability(Capability[TinyOutputs, Any, Any, Any, TinyConfig]):
 
     @property
     def supports_datasets(self) -> Number:
-        return Number.ZERO
+        return Number.ONE
 
     @property
     def supports_models(self) -> Number:
@@ -132,6 +146,16 @@ class TinyCapability(Capability[TinyOutputs, Any, Any, Any, TinyConfig]):
     @property
     def supports_metrics(self) -> Number:
         return Number.ZERO
+
+    def run(
+        self,
+        models: list[Any] | None = None,
+        datasets: list[Any] | None = None,
+        metrics: list[Any] | None = None,
+        config: TinyConfig | None = None,
+        use_cache: bool = True,
+    ) -> Any:
+        return super().run(models, datasets or [TinyDataset()], metrics, config, use_cache)
 
     def _run(
         self,
@@ -217,14 +241,3 @@ class AppendMarkerCapability(TinyCapability):
                 file.write("run\n")
             config = config.model_copy(update={"start_marker_path": None})
         return super()._run(models, datasets, metrics, config, use_prediction_and_evaluation_cache)
-
-
-class TinyDatasetCapability(TinyCapability):
-    """Tiny capability variant that requires one dataset.
-
-    Used by tests that need rows in the ``runs`` table.
-    """
-
-    @property
-    def supports_datasets(self) -> Number:
-        return Number.ONE

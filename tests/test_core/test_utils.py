@@ -1,10 +1,12 @@
 import logging
+import warnings
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
-from checkmaite.core._utils import CountAndDrop, set_device
+from checkmaite.core._utils import CountAndDrop, as_numpy, set_device
 
 
 @pytest.fixture
@@ -136,3 +138,40 @@ def test_count_and_drop_counts_and_suppresses() -> None:
     )
     assert f.filter(rec3) is True
     assert f.count == 2
+
+
+def test_as_numpy_returns_arrays_as_they_are() -> None:
+    values = np.arange(3.0)
+    assert as_numpy(values) is values
+
+
+def test_as_numpy_converts_tensors_numpy_has_no_type_for() -> None:
+    assert as_numpy(torch.tensor([0.5, 2.0]).to(torch.bfloat16)).tolist() == [0.5, 2.0]
+    if hasattr(torch, "float8_e4m3fn"):
+        assert as_numpy(torch.tensor([0.5, 2.0]).to(torch.float8_e4m3fn)).tolist() == [0.5, 2.0]
+    # Types NumPy has are kept as they are, not narrowed.
+    assert as_numpy(torch.tensor([0.1], dtype=torch.float64)).dtype == np.float64
+    assert as_numpy(torch.tensor([0.1], dtype=torch.float16)).dtype == np.float16
+
+
+def test_as_numpy_dequantizes_quantized_tensors() -> None:
+    try:
+        with warnings.catch_warnings():
+            # Recent torch versions deprecate quantized tensors; models may still return them.
+            warnings.simplefilter("ignore", UserWarning)
+            quantized = torch.quantize_per_tensor(torch.tensor([0.5, 2.0]), scale=0.5, zero_point=0, dtype=torch.quint8)
+    except (RuntimeError, NotImplementedError, AttributeError) as error:
+        pytest.skip(f"torch quantization is unavailable: {error}")
+    values = as_numpy(quantized)
+    assert values.dtype == np.float32
+    assert values.tolist() == [0.5, 2.0]
+
+
+def test_as_numpy_detaches_tensors_that_require_grad() -> None:
+    values = as_numpy(torch.tensor([1.0, 2.0], requires_grad=True))
+    assert isinstance(values, np.ndarray)
+    assert values.tolist() == [1.0, 2.0]
+
+
+def test_as_numpy_converts_sequences() -> None:
+    assert as_numpy([1, 2]).tolist() == [1, 2]

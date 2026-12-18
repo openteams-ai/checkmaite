@@ -17,6 +17,12 @@ see the [tutorials](../tool-usage/index.md) and
     How operational data departs from training data, and how drift and
     out-of-distribution detection find it.
 
+- [__Per-example results__ :octicons-arrow-right-24:](per_example_results.md)
+
+    CheckMAITE's own results for every image and box, for error analysis:
+    what they can and cannot tell you, how detections are matched, how datums
+    are identified, and the cost.
+
 - [__Key concepts: capabilities, runs, and caches__ :octicons-arrow-right-24:](../development/key_concepts.md)
 
     The core abstractions behind how evaluations are defined, executed, and

@@ -8,7 +8,9 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ParamSpec, TypeVar
 
+import numpy as np
 import torch
+from maite.protocols import ArrayLike
 
 if TYPE_CHECKING:
     from torch import nn
@@ -40,6 +42,31 @@ class CountAndDrop(logging.Filter):
                 self.first = record.getMessage()
             return False
         return True
+
+
+def as_numpy(value: ArrayLike) -> np.ndarray:
+    """Return a MAITE ``ArrayLike``, such as a NumPy array or a torch tensor, as a NumPy array.
+
+    NumPy arrays are returned as they are, not copied. Torch tensors are
+    detached and copied to the CPU first, so tensors that require grad or live
+    on an accelerator work too. Quantized tensors are dequantized.
+    """
+    if isinstance(value, np.ndarray):
+        return value
+    # Found by duck typing: a runtime Protocol check costs more than the conversion.
+    detach: Any = getattr(value, "detach", None)
+    if detach is not None:
+        tensor = detach().cpu()
+        if getattr(tensor, "is_quantized", False):
+            # Quantized tensors, such as torch.quint8, hold integers with a scale: return the values they stand for.
+            tensor = tensor.dequantize()
+        try:
+            return np.asarray(tensor.numpy())
+        except TypeError:
+            # NumPy has no type for some tensor types, such as bfloat16 and the float8 types. Only those
+            # fail, and float32 holds their values exactly; other types, such as float64, are kept.
+            return np.asarray(tensor.float().numpy())
+    return np.asarray(value)
 
 
 @contextmanager

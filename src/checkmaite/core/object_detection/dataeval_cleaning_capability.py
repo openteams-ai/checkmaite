@@ -23,7 +23,7 @@ class DataevalCleaning(DataevalCleaningBase[od.Dataset, od.Model, od.Metric]):
         models: list[od.Model],  # noqa: ARG002
         datasets: list[od.Dataset],
         metrics: list[od.Metric],  # noqa: ARG002
-        config: DataevalCleaningConfig,  # noqa: ARG002
+        config: DataevalCleaningConfig,
         use_prediction_and_evaluation_cache: bool,  # noqa: ARG002
     ) -> DataevalCleaningOutputs:
         """Execute the full statistics and outlier detection pipeline for the dataset.
@@ -74,5 +74,6 @@ class DataevalCleaning(DataevalCleaningBase[od.Dataset, od.Model, od.Metric]):
                 "label_stats": label_stats_result,
                 "box_outliers": box_outliers,
                 "box_stats": box_stats,
+                **self._datum_id_outputs(dataset, config),
             }
         )

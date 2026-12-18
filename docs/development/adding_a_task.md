@@ -111,6 +111,24 @@ names an unregistered task, raises. CheckMAITE never guesses
 the task, and the task must be registered (see
 [Register the task](#4-register-the-task)).
 
+### Per-example results
+
+MAITE Evaluation records
+[per-example results](../explanations/per_example_results.md) for every
+task. A new task gets the parts that do not depend on the task, with no extra
+code:
+
+- a `datum_id` for every datum, from its datum metadata `id` or the index;
+- the `datum_factors` table: the scalar fields of every datum's metadata, for
+  breaking results down by condition and joining with other per-example
+  tables, such as DataEval Shift's out-of-distribution scores.
+
+Results specific to the task, such as image classification's per-image
+correctness or object detection's per-box matches, need a definition of
+"correct" that only the task's author can give. There is no public way to
+add them yet, so a run of a new task records only datum IDs and conditions. A
+public extension point for them is planned.
+
 ## 3. Export cached tasks
 
 `checkmaite.core.cached_tasks.evaluate` and `predict` require `task=`. Export

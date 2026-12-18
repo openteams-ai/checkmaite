@@ -1,10 +1,17 @@
 from datetime import UTC, datetime
 from typing import Union
 
+import polars as pl
 import pydantic
 import pytest
 
-from checkmaite.core.analytics_store._schema import BaseRecord, RunRecord, _is_scalar
+from checkmaite.core.analytics_store._schema import (
+    _TABLE_OWNERS,
+    BaseRecord,
+    ClassLabelRecord,
+    RunRecord,
+    _is_scalar,
+)
 
 
 class TestIsScalarAcceptsScalarTypes:
@@ -111,7 +118,7 @@ def test_inherited_table_name_not_accepted() -> None:
     table between parent and child.
     """
 
-    class Parent(BaseRecord, table_name="parent"):
+    class Parent(BaseRecord, table_name="parent_inherited"):
         foo: str
 
     with pytest.raises(TypeError, match="must pass 'table_name'"):
@@ -121,13 +128,82 @@ def test_inherited_table_name_not_accepted() -> None:
 
 
 def test_subclass_with_own_table_name_accepted() -> None:
-    class Parent(BaseRecord, table_name="parent"):
+    class Parent(BaseRecord, table_name="parent_own"):
         foo: str
 
     class Child(Parent, table_name="child"):
         bar: int
 
     assert Child.table_name == "child"
+
+
+class _OwnedRecord(BaseRecord, table_name="owned_table"):
+    value: float
+
+
+@pytest.mark.parametrize("table", ["owned_table", "Owned_Table"])
+def test_a_second_record_class_cannot_use_a_table_name(table: str) -> None:
+    with pytest.raises(TypeError, match=r"_OwnedRecord already uses table 'owned_table', and a table has one record"):
+
+        class _Other(BaseRecord, table_name=table):
+            value: float
+
+
+def test_a_record_class_can_be_redefined() -> None:
+    # As on a module reload: the same module and qualified name.
+    def define(value_type: type) -> type[BaseRecord]:
+        class _Redefined(BaseRecord, table_name="redefined_table"):
+            value: value_type
+
+        return _Redefined
+
+    first = define(float)
+    second = define(int)
+    assert first is not second
+    assert second.polars_schema()["value"] == pl.Int64()
+    with pytest.raises(TypeError, match="_Redefined already uses table 'redefined_table'"):
+
+        class _Redefined(BaseRecord, table_name="redefined_table"):
+            value: float
+
+
+def test_abstract_bases_take_no_table_name() -> None:
+    class _SharedFields(BaseRecord, abstract=True):
+        value: float
+
+    class _First(_SharedFields, table_name="abstract_first"):
+        pass
+
+    class _Second(_SharedFields, table_name="abstract_second"):
+        pass
+
+    assert (_First.table_name, _Second.table_name) == ("abstract_first", "abstract_second")
+
+
+def test_an_abstract_class_cannot_name_a_table() -> None:
+    with pytest.raises(TypeError, match="is abstract and cannot name a table"):
+
+        class _ClaimsLabels(BaseRecord, abstract=True):
+            table_name = "class_labels"
+
+    with pytest.raises(TypeError, match="is abstract and cannot name a table"):
+
+        class _AbstractRuns(RunRecord, abstract=True):
+            pass
+
+    assert _TABLE_OWNERS["class_labels"] is ClassLabelRecord
+
+
+def test_a_class_rejected_for_its_fields_does_not_take_its_table_name() -> None:
+    with pytest.raises(TypeError, match="non-scalar"):
+
+        class _Invalid(BaseRecord, table_name="rejected_table"):
+            items: list[str]
+
+    class _Valid(BaseRecord, table_name="rejected_table"):
+        value: float
+
+    assert _Valid.table_name == "rejected_table"
 
 
 def test_non_scalar_field_raises() -> None:

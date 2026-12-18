@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, NotRequired, TypeVar, cast
 
 import maite.protocols.generic as gen
-from pydantic import BaseModel, ConfigDict, field_serializer
+from pydantic import BaseModel, ConfigDict, field_serializer, with_config
 from typing_extensions import TypedDict
 
 from checkmaite import cache_path
@@ -18,7 +18,7 @@ from checkmaite.core._cache import PydanticCache, binary_de_serializer
 from checkmaite.core.evaluation_tasks import get_task
 
 if TYPE_CHECKING:
-    from checkmaite.core.analytics_store._schema import BaseRecord
+    from checkmaite.core.analytics_store._schema import BaseRecord, RecordBatch
     from checkmaite.core.report import CapabilityReport
 
 TModel = TypeVar("TModel", bound=gen.Model[Any, Any])
@@ -57,11 +57,19 @@ class CapabilityOutputsBase(BaseModel):
         return self._traverse(v, binary_de_serializer.serialize)
 
 
+# A run keeps only the ``id`` and ``index2label`` of each dataset and model.
+# MAITE's metadata TypedDicts are open, so other keys are accepted and dropped
+# when the run is built (``extra="ignore"``). This is deliberate: the run UID
+# hashes only the IDs, so a key kept here would be returned stale by a cached
+# run with the same IDs. Anything that matters to a result belongs in the ``id``
+# or in the capability config.
+@with_config(ConfigDict(extra="ignore"))
 class RunDatasetMetadata(TypedDict):
     id: str
     index2label: NotRequired[dict[int, str]]
 
 
+@with_config(ConfigDict(extra="ignore"))
 class RunModelMetadata(TypedDict):
     id: str
     index2label: NotRequired[dict[int, str]]
@@ -87,9 +95,11 @@ class CapabilityRunBase(BaseModel, Generic[TConfig, TOutputs]):
         Capability and library versions that are part of the run UID, as
         returned by ``Capability.cache_versions()``.
     dataset_metadata
-        Sequence of metadata associated with MAITE dataset objects.
+        The ``id`` and, if present, ``index2label`` of each MAITE dataset. Other
+        dataset metadata keys are dropped (see Notes).
     model_metadata
-        Sequence of metadata associated with MAITE model objects.
+        The ``id`` and, if present, ``index2label`` of each MAITE model. Other
+        model metadata keys are dropped (see Notes).
     metric_metadata
         Sequence of metadata associated with MAITE metric objects.
     outputs
@@ -104,6 +114,13 @@ class CapabilityRunBase(BaseModel, Generic[TConfig, TOutputs]):
     Pydantic inspects TypedDict annotations at runtime and warns that it cannot
     enforce ``ReadOnly``. These local types preserve the runtime schema without
     requiring installation of a process-wide warning filter.
+
+    A run records no dataset or model metadata keys other than ``id`` and
+    ``index2label``; any others are dropped when the run is built. The run UID
+    hashes only the IDs, so another key kept in a run would be returned
+    unchanged by a later cached run with the same IDs, even if its value had
+    changed. Anything about a dataset or model that matters to a result belongs
+    in its ``id`` or in the capability config, both of which change the UID.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -218,14 +235,27 @@ class CapabilityRunBase(BaseModel, Generic[TConfig, TOutputs]):
         raise NotImplementedError
 
     def extract(self) -> "Sequence[BaseRecord]":
-        """Extract records from this run for storage in the analytics store.
+        """Extract this run's dataset-level results: the rows of its payload table.
 
-        Subclasses should override this method to return one or more
-        capability-specific records.  Returning multiple records is the
-        standard way to handle variable-length data (e.g. one record per
-        metric, one record per dataset).
+        Override this to flatten the run's outputs into rows of one table,
+        defined by a :class:`~checkmaite.core.analytics_store.BaseRecord`
+        subclass. Return one record per row, for example one per metric.
+        This is where a capability turns its outputs into flat rows: every
+        field of a record holds one scalar, so anything that is not a scalar,
+        such as a list, an array, a per-class breakdown or a nested
+        dictionary, must be flattened here into several records, one per
+        value. Whatever this method does not flatten is not stored.
+        Every record must belong to the same table: this is the run's payload
+        table. When the store writes the run, its row in the ``runs`` table
+        points to this table, and so do the run's URI and job results.
 
-        The default implementation returns an empty list (no extraction).
+        Each record is a Python object, validated by Pydantic as it is built,
+        which suits the few rows of a dataset-level table. Return results for
+        every datum or box, which can run to millions of rows, from
+        :meth:`extract_per_example` instead.
+
+        The default implementation returns an empty list: the run has no
+        payload table and no ``runs`` row.
 
         Convention: single-dataset capabilities should include a field
         named ``dataset_id: str`` on their record class.  This enables
@@ -237,8 +267,33 @@ class CapabilityRunBase(BaseModel, Generic[TConfig, TOutputs]):
         Returns
         -------
         Sequence[BaseRecord]
-            Records for storage, or an empty list if this run type
-            doesn't support extraction.
+            The rows of the run's payload table, or an empty list if this run
+            type has none.
+        """
+        return []
+
+    def extract_per_example(self) -> "Sequence[RecordBatch]":
+        """Extract per-example tables from this run for the analytics store.
+
+        Where :meth:`extract` returns dataset-level results, this returns
+        results for every datum or item within one, such as a box, as column batches of
+        :class:`~checkmaite.core.analytics_store.PerExampleRecord` subclasses,
+        whose rows name their run (``run_uid``) and datum (``datum_index``,
+        ``datum_id``). Build them with
+        :meth:`RecordBatch.from_columns <checkmaite.core.analytics_store.RecordBatch.from_columns>`,
+        which avoids one Python object per row.
+
+        A batch may also be of a dataset table, a
+        :class:`~checkmaite.core.analytics_store.DatasetRecord` subclass:
+        facts about the datums of one of the run's datasets, with no
+        ``run_uid``, kept from the first run that writes them.
+
+        The default implementation returns an empty list.
+
+        Returns
+        -------
+        Sequence[RecordBatch]
+            One batch per per-example table, or an empty list.
         """
         return []
 
@@ -324,6 +379,27 @@ class Capability(ABC, Generic[TOutputs, TDataset, TModel, TMetric, TConfig]):
 
     @classmethod
     def _create_config(cls) -> TConfig: ...
+
+    def _prepare_run_inputs(self, metrics: list[TMetric], config: TConfig) -> tuple[list[TMetric], TConfig]:
+        """Return the metrics and config a run uses, before its UID is computed.
+
+        ``run`` and the job backends' dedupe keys both call this, so that a key
+        equals the UID of the run it stands for. The default returns them as
+        they are; a capability that fills in or reorders them overrides it.
+
+        Parameters
+        ----------
+        metrics
+            MAITE-compliant metrics passed to the run.
+        config
+            The capability configuration object passed to, or defaulted by, the run.
+
+        Returns
+        -------
+        tuple[list[TMetric], TConfig]
+            The metrics and config the run uses.
+        """
+        return metrics, config
 
     @classmethod
     def cache_versions(cls) -> dict[str, str]:
@@ -415,14 +491,22 @@ class Capability(ABC, Generic[TOutputs, TDataset, TModel, TMetric, TConfig]):
         models = models if models else []
         metrics = metrics if metrics else []
         config = config if config else self._create_config()
+        metrics, config = self._prepare_run_inputs(metrics, config)
 
         # TODO: insert pydantic config validation check here
+
+        # The analytics store names a run's payload table in the run's ``runs`` rows, one per
+        # dataset, model and metric, so a capability must take at least one dataset or model.
+        if self.supports_datasets == Number.ZERO and self.supports_models == Number.ZERO:
+            raise TypeError(f"{self.id} supports neither datasets nor models; a capability must take at least one.")
 
         # validation to make sure correct number of models/datasets/metrics passed to capability
         _check_cardinality(owner_id=self.id, label="dataset", required=self.supports_datasets, n=len(datasets))
         _check_cardinality(owner_id=self.id, label="model", required=self.supports_models, n=len(models))
         _check_cardinality(owner_id=self.id, label="metric", required=self.supports_metrics, n=len(metrics))
 
+        # The full MAITE metadata dicts; the run keeps only their ``id`` and
+        # ``index2label`` (see ``RunDatasetMetadata``), and the UID only the IDs.
         dataset_metadata = cast(list[RunDatasetMetadata], [d.metadata for d in datasets])
         model_metadata = cast(list[RunModelMetadata], [m.metadata for m in models])
         metric_metadata = cast(list[RunMetricMetadata], [m.metadata for m in metrics])

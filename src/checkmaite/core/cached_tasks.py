@@ -334,8 +334,8 @@ def predict(
     materialized for the response but are not cached; one-shot video streams may
     therefore require substantial memory. Compatibility serialization
     is the default; ``strict_cache_serialization=True`` requires explicitly
-    lossless predictions, targets, metadata, and metric results. ``task`` is
-    described in :func:`evaluate`.
+    lossless predictions, targets, metadata, and metric results. ``task`` and
+    ``dataloader`` are described in :func:`evaluate`.
     """
     _, predictions, augmented_data = evaluate(
         model=model,
@@ -807,6 +807,10 @@ def evaluate(
     predictions and targets are cached and whether one-shot input streams are
     materialized, and it is part of the cache key. If the first batch of
     predictions or targets does not match the task, ``ValueError`` is raised.
+
+    Passing ``dataloader`` disables caching with a warning. The loader must
+    return datums in index order, without shuffling, because results are
+    attributed to datums by position; pass ``dataset`` where possible.
     """
     resolved_task = _resolve_task(task)
     if dataloader is not None and use_cache:

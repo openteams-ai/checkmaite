@@ -28,6 +28,10 @@
 
     Model, dataset, and metrics conventions.
 
+- [__Analytics store tables__ :octicons-arrow-right-24:](analytics_store_tables.md)
+
+    The tables CheckMAITE writes, how they join, and the rules they follow.
+
 - [__Batch container__ :octicons-arrow-right-24:](container.md)
 
     Command line, environment variables, and run-plan format for batch runs.

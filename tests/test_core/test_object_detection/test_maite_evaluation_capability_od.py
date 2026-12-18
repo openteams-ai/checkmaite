@@ -500,7 +500,10 @@ def test_object_detection_run_cache_round_trip_preserves_config_type_fields_and_
     assert cached_run is not first_run
     assert isinstance(cached_run, MaiteEvaluationRun)
     assert isinstance(cached_run.config, MaiteEvaluationConfig)
-    assert cached_run.config.model_dump() == config.model_dump()
+    # The capability adds the per-example metric's ID to the config it was given.
+    assert cached_run.config.model_dump(exclude={"per_example_metric_id"}) == config.model_dump()
+    assert cached_run.config == first_run.config
+    assert cached_run.config.per_example_metric_id is not None
     assert cached_run.run_uid == first_run.run_uid
 
 
@@ -552,8 +555,9 @@ def test_coco_map(fake_od_model_default, fake_od_dataset_default):
     assert len(record.result["pr_curve_iou50"]) == 101
 
     # Arrays are not records yet (they will be once metrics can declare what
-    # they mean); the scalars are, and the report renders.
-    assert {r.output_key for r in output.extract()} == set(record.scalar_values)
+    # they mean); the scalars are, undefined values are null records, and the
+    # report renders.
+    _assert_records_match_result(output, record)
     output.collect_md_report(threshold=0.5)
 
     # The arrays survive the result cache.
@@ -563,6 +567,15 @@ def test_coco_map(fake_od_model_default, fake_od_dataset_default):
         np.testing.assert_allclose(np.asarray(cached.result[key]), np.asarray(record.result[key]))
 
 
+def _assert_records_match_result(output, record):
+    """Scalars are records with a value, undefined (None) outputs are records with a null value, arrays are not records."""
+    records = output.extract()
+    assert {r.output_key for r in records if r.output_value is not None} == set(record.scalar_values)
+    assert {r.output_key for r in records if r.output_value is None} == {
+        key for key, value in record.result.items() if value is None
+    }
+
+
 def _assert_arrays_are_not_scalars(output, metric, array_keys):
     """One-element array outputs stay in `result` and out of the scalars, records and report."""
     record = output.outputs.metrics[metric.metadata["id"]]
@@ -570,7 +583,7 @@ def _assert_arrays_are_not_scalars(output, metric, array_keys):
         assert isinstance(record.result[key], np.ndarray), key
         assert record.result[key].shape == (1,), key
         assert key not in record.scalar_values, key
-    assert {r.output_key for r in output.extract()} == set(record.scalar_values)
+    _assert_records_match_result(output, record)
     output.collect_md_report(threshold=0.5)
     return record
 

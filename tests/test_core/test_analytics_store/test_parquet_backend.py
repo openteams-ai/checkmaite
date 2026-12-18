@@ -39,6 +39,13 @@ def _metric(
     return MetricRecord(run_uid=run_uid, dataset_id=dataset_id, metric_name=name, metric_value=value)
 
 
+def _run_row(run_uid: str = "abc123", table: str = "metrics") -> RunRecord:
+    """The ``runs`` row that names ``table`` as the run's payload table, as AnalyticsStore writes it."""
+    return RunRecord(
+        run_uid=run_uid, capability_id="cap1", capability_table=table, entity_type="dataset", entity_id="ds1"
+    )
+
+
 def _cleaning(run_uid: str = "abc123", dataset_id: str = "ds1", dup: int = 5, ratio: float = 0.1) -> CleaningRecord:
     return CleaningRecord(run_uid=run_uid, dataset_id=dataset_id, duplicate_count=dup, outlier_ratio=ratio)
 
@@ -296,15 +303,21 @@ def test_deduplication_idempotent_within_single_write(backend: ParquetBackend) -
 
 def test_schema_mismatch_raises(backend: ParquetBackend) -> None:
     """Writing a record whose column type conflicts with existing data raises TypeError."""
-    backend.write([_metric(run_uid="r1")])
 
-    # Create a record type with same table_name but incompatible field type
-    class BadMetricRecord(BaseRecord, table_name="metrics"):
+    class VersionedMetricRecord(BaseRecord, table_name="versioned_metrics"):
+        dataset_id: str
+        metric_name: str
+        metric_value: float
+
+    backend.write([VersionedMetricRecord(run_uid="r1", dataset_id="ds1", metric_name="acc", metric_value=0.5)])
+
+    # A later version of the same record class, with an incompatible field type
+    class VersionedMetricRecord(BaseRecord, table_name="versioned_metrics"):
         dataset_id: str
         metric_name: str
         metric_value: int  # was float
 
-    bad = BadMetricRecord(run_uid="r2", dataset_id="ds1", metric_name="acc", metric_value=1)
+    bad = VersionedMetricRecord(run_uid="r2", dataset_id="ds1", metric_name="acc", metric_value=1)
     with pytest.raises(TypeError, match="Schema mismatch"):
         backend.write([bad])
 
@@ -327,8 +340,15 @@ def test_schema_evolution_optional_field_within_batch(backend: ParquetBackend) -
 
 
 def test_schema_evolution_null_then_string_allowed(backend: ParquetBackend) -> None:
-    """Existing Null column (all-None) accepts a subsequent String write."""
-    backend.write([_cleaning(run_uid="r1")])  # note=None → Null dtype
+    """Existing Null column (all-None) accepts a subsequent String write.
+
+    CheckMAITE versions before records were cast to their declared types wrote
+    an all-None column as Null; this file is written as they did.
+    """
+    old_file = backend.path / "cleaning" / "0_00000000.parquet"
+    old_file.parent.mkdir(parents=True)
+    pl.DataFrame([_cleaning(run_uid="r1").model_dump(mode="python")]).write_parquet(str(old_file))
+    assert pl.read_parquet_schema(str(old_file))["note"] == pl.Null
 
     rec = CleaningRecord(run_uid="r2", dataset_id="ds2", duplicate_count=0, outlier_ratio=0.0, note="hello")
     backend.write([rec])
@@ -339,12 +359,7 @@ def test_schema_evolution_null_then_string_allowed(backend: ParquetBackend) -> N
 
 
 def test_schema_evolution_string_then_null_allowed(backend: ParquetBackend) -> None:
-    """Existing String column accepts a new batch where that column is all-None.
-
-    Polars infers the column as Null when every value is None, but this is not a
-    real type conflict — it just means the new batch has no information for that
-    column.
-    """
+    """Existing String column accepts a new batch where that column is all-None."""
     rec1 = CleaningRecord(run_uid="r1", dataset_id="ds1", duplicate_count=5, outlier_ratio=0.1, note="first")
     backend.write([rec1])
 
@@ -358,12 +373,11 @@ def test_schema_evolution_string_then_null_allowed(backend: ParquetBackend) -> N
 
 def test_idempotent_write_with_optional_none_does_not_raise(backend: ParquetBackend) -> None:
     """Re-writing a deduplicated record with an all-None optional column must not
-    raise a schema mismatch error. The schema check should treat Null in the new
-    batch the same way it treats Null in existing data: as absence of type info."""
+    raise a schema mismatch error."""
     rec = CleaningRecord(run_uid="r1", dataset_id="ds1", duplicate_count=5, outlier_ratio=0.1, note="hello")
     backend.write([rec])
 
-    # Re-write the same run_uid but with note=None — Polars infers Null dtype.
+    # Re-write the same run_uid but with note=None.
     # This must not raise, and the row count must stay at 1 (deduplicated).
     dup = CleaningRecord(run_uid="r1", dataset_id="ds1", duplicate_count=5, outlier_ratio=0.1)
     backend.write([dup])
@@ -372,8 +386,59 @@ def test_idempotent_write_with_optional_none_does_not_raise(backend: ParquetBack
     assert result.shape[0] == 1
 
 
+class ScoreRecord(BaseRecord, table_name="scores"):
+    score: float | None = None
+    class_name: str | None = None
+
+
+def _write_scores_with_an_all_null_file(backend: ParquetBackend) -> list[Path]:
+    """Write one ``scores`` file whose optional columns are all null, then one with values."""
+    backend.write([ScoreRecord(run_uid="r1")])
+    backend.write([ScoreRecord(run_uid="r2", score=0.5, class_name="cat")])
+
+    files = sorted((backend.path / "scores").glob("*.parquet"), key=str)
+    assert len(files) == 2
+    return files
+
+
+def test_an_all_null_column_keeps_its_declared_type(backend: ParquetBackend) -> None:
+    """A column that holds only nulls in one write is written with its declared type, not ``Null``.
+
+    Otherwise reading the table folder directly, with a pyarrow dataset or a
+    Polars glob scan, fails ("Unsupported cast from double to null") when the
+    file with the ``Null`` column comes first.
+    """
+    files = _write_scores_with_an_all_null_file(backend)
+    # Read the files in both orders, so that the one written first comes first once.
+    for ordered in (files, files[::-1]):
+        direct = pl.scan_parquet([str(file) for file in ordered]).collect()
+        assert sorted(direct["score"].to_list(), key=str) == [0.5, None]
+
+    for file in files:
+        schema = pl.read_parquet_schema(str(file))
+        assert schema["score"] == pl.Float64
+        assert schema["class_name"] == pl.String
+
+
+def test_an_all_null_column_reads_in_a_pyarrow_dataset(backend: ParquetBackend) -> None:
+    """A pyarrow dataset over the table folder reads a file with an all-null column in either order."""
+    ds = pytest.importorskip("pyarrow.dataset")
+
+    files = _write_scores_with_an_all_null_file(backend)
+    for ordered in (files, files[::-1]):
+        table = ds.dataset([str(file) for file in ordered], format="parquet").to_table()
+        assert sorted(table.column("class_name").to_pylist(), key=str) == [None, "cat"]
+
+
+def test_a_column_null_in_its_first_hundred_rows_is_written(backend: ParquetBackend) -> None:
+    records = [ScoreRecord(run_uid="r", score=float(i)) for i in range(100)]
+    backend.write([*records, ScoreRecord(run_uid="r", score=1.0, class_name="cat")])
+    names = backend.query_sql("SELECT class_name FROM scores WHERE class_name IS NOT NULL")
+    assert names["class_name"].to_list() == ["cat"]
+
+
 def test_get_run_uri(backend: ParquetBackend) -> None:
-    backend.write([_metric(run_uid="abc123")])
+    backend.write([_metric(run_uid="abc123"), _run_row()])
 
     uri = backend.get_run_uri("abc123")
     assert uri.endswith(".parquet")
@@ -381,7 +446,7 @@ def test_get_run_uri(backend: ParquetBackend) -> None:
 
 
 def test_write_with_receipt_tracks_run_table_files(backend: ParquetBackend) -> None:
-    receipt = backend.write_with_receipt([_metric(run_uid="abc123")])
+    receipt = backend.write_with_receipt([_metric(run_uid="abc123"), _run_row()])
 
     assert hasattr(receipt, "table_files") is False
     assert set(receipt.run_table_files) == {"abc123"}
@@ -441,8 +506,26 @@ def test_get_run_uri_ignores_runs_table_only_data(backend: ParquetBackend) -> No
         ]
     )
 
-    with pytest.raises(ValueError, match="no payload tables"):
+    with pytest.raises(ValueError, match="not found in parquet store"):
         backend.get_run_uri("abc123")
+
+
+def test_the_payload_table_is_the_one_the_runs_row_names(backend: ParquetBackend) -> None:
+    receipt = backend.write_with_receipt([_metric(), _cleaning(), _run_row(table="cleaning")])
+
+    assert set(receipt.run_table_files["abc123"]) == {"cleaning"}
+    assert "/cleaning/" in backend.get_run_uri("abc123")
+
+
+def test_get_run_uri_rejects_a_run_whose_runs_rows_name_several_tables(backend: ParquetBackend) -> None:
+    backend.write([_metric(), _cleaning(), _run_row(table="metrics"), _run_row(table="cleaning")])
+
+    with pytest.raises(ValueError, match="several payload tables"):
+        backend.get_run_uri("abc123")
+
+
+def test_a_receipt_names_no_table_without_a_runs_row_in_the_same_call(backend: ParquetBackend) -> None:
+    assert backend.write_with_receipt([_metric()]).run_table_files == {}
 
 
 def test_get_run_uri_skips_tables_without_run_uid(backend: ParquetBackend) -> None:
@@ -538,7 +621,7 @@ def test_a_new_column_keeps_deduplication_and_lookup_working(tmp_path: Path) -> 
         run_uid="new", dataset_id="d", model_id="m", metric_id="x", output_key="a", output_value=0.2, is_primary=True
     )
 
-    backend.write([record])
+    backend.write([record, _run_row("new", "maite_evaluation"), _run_row("old", "maite_evaluation")])
     backend.write([record])
 
     counts = backend.query_sql(

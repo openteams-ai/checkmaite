@@ -32,7 +32,6 @@ from tests.test_jobs.fakes import (
     OversizedReportTinyCapability,
     TinyCapability,
     TinyConfig,
-    TinyDatasetCapability,
 )
 
 TEST_ARTIFACT_STORE_URI = str((Path.cwd() / ".checkmaite-test-artifacts").resolve())
@@ -1313,7 +1312,7 @@ def test_execute_capability_ref_completes_with_empty_analytics(tmp_path: Path) -
 def test_execute_capability_ref_writes_provenance_to_runs_table(tmp_path: Path, fake_ic_dataset_default) -> None:
     store_path = tmp_path / "store"
     ref = _execute_capability_ref(
-        TinyDatasetCapability(),
+        TinyCapability(),
         {
             "datasets": [fake_ic_dataset_default],
             "config": TinyConfig(text="worker"),

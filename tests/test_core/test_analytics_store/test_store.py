@@ -1,3 +1,4 @@
+import polars as pl
 import pytest
 
 from checkmaite.core.analytics_store import (
@@ -204,3 +205,50 @@ def test_analytics_store_rejects_runs_that_extract_multiple_payload_tables(store
 
     with pytest.raises(ValueError, match="exactly one payload table"):
         store.write([run])
+
+
+def _stored_rows(path, table: str) -> pl.DataFrame:
+    files = sorted((path / table).glob("*.parquet"))
+    if not files:
+        return pl.DataFrame(schema={"run_uid": pl.String, "capability_table": pl.String})
+    return pl.concat([pl.read_parquet(file) for file in files], how="diagonal_relaxed")
+
+
+def test_interrupted_write_stores_runs_rows_only_after_their_payload(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run's ``runs`` rows are stored only once its payload is, even for runs of different payload tables."""
+    metric_run = _run().model_copy(update={"dataset_metadata": [{"id": "dataset-1", "index2label": {0: "cat"}}]})
+    metric_run.outputs.records.append(
+        StoreMetricRecord(run_uid=metric_run.run_uid, dataset_id="dataset-1", metric_name="accuracy", metric_value=0.9)
+    )
+    other_run = _run().model_copy(update={"capability_id": "other-capability"})
+    other_run.outputs.records.append(StoreOtherRecord(run_uid=other_run.run_uid, value=1))
+    runs = [metric_run, other_run]
+    assert metric_run.run_uid != other_run.run_uid
+
+    write_parquet = pl.DataFrame.write_parquet
+    files_written = 0
+    limit: int | None = None
+
+    def counted_write_parquet(self: pl.DataFrame, *args, **kwargs) -> None:
+        nonlocal files_written
+        if files_written == limit:
+            raise OSError("interrupted")
+        files_written += 1
+        write_parquet(self, *args, **kwargs)
+
+    monkeypatch.setattr(pl.DataFrame, "write_parquet", counted_write_parquet)
+    AnalyticsStore(ParquetBackend(str(tmp_path / "complete"))).write(runs)
+    complete_files = files_written
+    assert complete_files >= 4  # store_metrics, store_other, runs, class_labels, ...
+
+    # Interrupt the write after each number of table files.
+    for limit in range(complete_files):
+        files_written = 0
+        path = tmp_path / f"interrupted-{limit}"
+        with pytest.raises(OSError, match="interrupted"):
+            AnalyticsStore(ParquetBackend(str(path))).write(runs)
+
+        stored_runs = _stored_rows(path, "runs")
+        for run_uid, capability_table in stored_runs.select("run_uid", "capability_table").unique().iter_rows():
+            payload = _stored_rows(path, capability_table)
+            assert run_uid in payload.get_column("run_uid").to_list(), (limit, capability_table)

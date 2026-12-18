@@ -1474,12 +1474,16 @@ class RayJobBackend:
         if run_type is None:
             raise ValueError("Capability must define _RUN_TYPE for dedupe key computation")
 
+        # The same metrics and config the run computes its UID from, so the key equals that UID.
+        metrics = list(run_kwargs.get("metrics") or [])
+        metrics, config = capability._prepare_run_inputs(metrics, config)  # noqa: SLF001  # checkmaite-internal hook
+
         return run_type.compute_uid(
             capability_id=capability.id,
             config=config,
             dataset_metadata=[dataset.metadata for dataset in (run_kwargs.get("datasets") or [])],
             model_metadata=[model.metadata for model in (run_kwargs.get("models") or [])],
-            metric_metadata=[metric.metadata for metric in (run_kwargs.get("metrics") or [])],
+            metric_metadata=[metric.metadata for metric in metrics],
             versions=capability.cache_versions(),
         )
 

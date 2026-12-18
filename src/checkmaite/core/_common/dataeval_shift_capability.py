@@ -1,5 +1,5 @@
 import logging
-from typing import Any
+from typing import Any, cast
 
 import dataeval_plots as dep
 import maite.protocols.generic as gen
@@ -7,6 +7,7 @@ import matplotlib.figure
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import polars as pl
 import pydantic
 import torch
 from dataeval import Embeddings
@@ -14,6 +15,8 @@ from dataeval.extractors import TorchExtractor
 from dataeval.shift import DriftMMD, DriftOutput, DriftUnivariate, OODKNeighbors
 from pydantic import Field
 
+from checkmaite.core._common.datum_factors import DatumFactorCollector, datum_factor_batch, warn_skipped_factors
+from checkmaite.core._common.datum_ids import MetadataIdRecorder, has_metadata_accessor, recorded_datum_ids
 from checkmaite.core._common.feature_extractor import load_feature_extractor, pca_projector
 from checkmaite.core._types import Device, Image, ModelSpec, TorchvisionModelSpec, _to_image
 from checkmaite.core._utils import (
@@ -21,7 +24,7 @@ from checkmaite.core._utils import (
     deprecated,
     requires_optional_dependency,
 )
-from checkmaite.core.analytics_store._schema import BaseRecord
+from checkmaite.core.analytics_store._schema import BaseRecord, PerExampleRecord, RecordBatch
 from checkmaite.core.capability_core import (
     Capability,
     CapabilityConfigBase,
@@ -64,6 +67,13 @@ class DataevalShiftConfig(CapabilityConfigBase):
             "if it outputs <= this, we keep the native size."
         ),
     )
+    per_example: bool = Field(
+        default=True,
+        description=(
+            "Also keep each evaluation datum's OOD flag and score, written to the analytics store's "
+            "dataeval_shift_per_datum table, and the evaluation datums' metadata factors (datum_factors)."
+        ),
+    )
 
 
 class DataevalShiftDriftOutputs(CapabilityOutputsBase):
@@ -93,12 +103,24 @@ class DataevalShiftOODOutputs(CapabilityOutputsBase):
 
 
 class DataevalShiftOutputs(CapabilityOutputsBase):
+    """Drift and OOD results.
+
+    ``evaluation_datum_ids`` and ``evaluation_datum_id_schemes`` identify the
+    evaluation (second) dataset's datums, in the order of the per-sample OOD
+    arrays, when the config's ``per_example`` is set.
+    ``evaluation_datum_factors`` holds the evaluation datums' metadata
+    factors then, as columns for the ``datum_factors`` table.
+    """
+
     drift: DataevalShiftDriftOutputs
     ood: DataevalShiftOODOutputs
     # Report-only thumbnail grids of the top flagged images, keyed by OOD method. Rendered at
     # run time because reports do not have the dataset. A method is missing when nothing was
     # flagged or its preview could not be rendered.
     ood_previews: dict[str, Image] = Field(default_factory=dict)
+    evaluation_datum_ids: list[str] | None = None
+    evaluation_datum_id_schemes: list[str] | None = None
+    evaluation_datum_factors: dict[str, list[Any]] | None = None
 
 
 class DataevalShiftRecord(BaseRecord, table_name="dataeval_shift"):
@@ -140,6 +162,22 @@ class DataevalShiftRecord(BaseRecord, table_name="dataeval_shift"):
     ood_mean_instance_score: float
     ood_std_instance_score: float
     ood_max_instance_score: float
+
+
+class DataevalShiftPerDatumRecord(PerExampleRecord, table_name="dataeval_shift_per_datum"):
+    """One row per datum of the evaluation (second) dataset of a DataEval Shift run.
+
+    ``dataset_id`` is the evaluation dataset, the one the datum belongs to,
+    and ``reference_dataset_id`` the dataset it is compared against.
+    ``is_ood`` is the k-nearest-neighbours OOD detector's flag and
+    ``instance_score`` its score (higher is further from the reference data).
+    Join it with other per-example tables on ``datum_id``.
+    """
+
+    dataset_id: str
+    reference_dataset_id: str
+    is_ood: bool
+    instance_score: float | None
 
 
 class DataevalShiftRun(CapabilityRunBase[DataevalShiftConfig, DataevalShiftOutputs]):
@@ -189,6 +227,43 @@ class DataevalShiftRun(CapabilityRunBase[DataevalShiftConfig, DataevalShiftOutpu
                 ood_std_instance_score=float(np.std(ood_knn.instance_score)) if ood_total > 0 else 0.0,
                 ood_max_instance_score=float(np.max(ood_knn.instance_score)) if ood_total > 0 else 0.0,
             )
+        ]
+
+    def extract_per_example(self) -> list[RecordBatch]:
+        """Extract each evaluation datum's OOD flag and score, and the evaluation datums' ``datum_factors``."""
+        outputs = self.outputs
+        if outputs.evaluation_datum_ids is None or outputs.evaluation_datum_id_schemes is None:
+            return []
+        ood_knn = outputs.ood.ood_knn
+        instance_score = np.asarray(ood_knn.instance_score, dtype=np.float64)
+        factors = (
+            None
+            if outputs.evaluation_datum_factors is None
+            else datum_factor_batch(
+                outputs.evaluation_datum_factors,
+                dataset_id=self.dataset_metadata[1]["id"],
+                datum_ids=outputs.evaluation_datum_ids,
+                datum_id_schemes=outputs.evaluation_datum_id_schemes,
+            )
+        )
+        return [
+            RecordBatch.from_columns(
+                DataevalShiftPerDatumRecord,
+                {
+                    "run_uid": self.run_uid,
+                    "datum_index": np.arange(len(outputs.evaluation_datum_ids)),
+                    "datum_id": outputs.evaluation_datum_ids,
+                    "datum_id_scheme": outputs.evaluation_datum_id_schemes,
+                    "dataset_id": self.dataset_metadata[1]["id"],
+                    "reference_dataset_id": self.dataset_metadata[0]["id"],
+                    "is_ood": np.asarray(ood_knn.is_ood, dtype=bool),
+                    # Non-finite scores are stored as null.
+                    "instance_score": pl.Series(np.where(np.isfinite(instance_score), instance_score, np.nan)).fill_nan(
+                        None
+                    ),
+                },
+            ),
+            *([factors] if factors is not None else []),
         ]
 
     @requires_optional_dependency("gradient", install_hint=CHECKMAITE_PLUGINS_UNSUPPORTED_INSTALL_HINT)
@@ -275,6 +350,8 @@ class DataevalShiftBase(Capability[DataevalShiftOutputs, TDataset, TModel, TMetr
 
     _RUN_TYPE = DataevalShiftRun
     cache_dependencies = ("dataeval",)
+    # 2: outputs gained the evaluation datum IDs for per-example results.
+    version = "2"
 
     @classmethod
     def _create_config(cls) -> DataevalShiftConfig:
@@ -330,12 +407,29 @@ class DataevalShiftBase(Capability[DataevalShiftOutputs, TDataset, TModel, TMetr
         """
         dataset_1 = datasets[0]
         dataset_2 = datasets[1]
-        drift = self._run_drift(dataset_1=dataset_1, dataset_2=dataset_2, config=config)
-        ood = self._run_ood(dataset_1=dataset_1, dataset_2=dataset_2, config=config)
-        return DataevalShiftOutputs(
-            drift=drift,
-            ood=ood,
-            ood_previews=_ood_previews(dataset_2, ood),
+        # Without get_metadata, the evaluation datums' IDs and factors are recorded while
+        # their embeddings are computed, rather than by reading every datum again.
+        factors = DatumFactorCollector() if config.per_example else None
+        recorder = None
+        embedded_2 = dataset_2
+        if config.per_example and not has_metadata_accessor(dataset_2):
+            recorder = MetadataIdRecorder(dataset_2, factors=factors)
+            embedded_2 = cast(TDataset, recorder)
+        drift = self._run_drift(dataset_1=dataset_1, dataset_2=embedded_2, config=config)
+        ood = self._run_ood(dataset_1=dataset_1, dataset_2=embedded_2, config=config)
+        datum_ids, schemes = (None, None)
+        if factors is not None:
+            datum_ids, schemes = recorded_datum_ids(dataset_2, recorder, factors=factors)
+            warn_skipped_factors(factors.skipped, stacklevel=2)
+        return DataevalShiftOutputs.model_validate(
+            {
+                "drift": drift,
+                "ood": ood,
+                "ood_previews": _ood_previews(dataset_2, ood),
+                "evaluation_datum_ids": datum_ids,
+                "evaluation_datum_id_schemes": schemes,
+                "evaluation_datum_factors": None if factors is None else factors.columns(),
+            }
         )
 
     def _run_drift(

@@ -10,6 +10,12 @@ Key Components
 - ParquetBackend: Default storage backend using Parquet files
 - RunRecord: Auto-populated run metadata with flat provenance columns
 - RunVersionRecord: Auto-populated library versions of each run
+- ClassLabelRecord: Auto-populated class names of each run's datasets and models
+- PerExampleRecord, RecordBatch: per-example tables (one row per datum or box),
+  written from ``CapabilityRunBase.extract_per_example()`` as column batches
+- DatasetRecord: dataset tables, facts about a dataset's datums
+  written once per dataset; they have no ``run_uid``
+- TableRecord: base of ``BaseRecord`` and ``DatasetRecord``
 
 Usage
 -----
@@ -39,10 +45,10 @@ results = store.query_sql('''
 
 # Join across capability tables (single-dataset capabilities use dataset_id)
 results = store.query_sql('''
-    SELECT d.image_count, m.metric_value
+    SELECT d.image_count, m.output_value
     FROM dataeval_cleaning d
     JOIN maite_evaluation m ON d.dataset_id = m.dataset_id
-    WHERE m.metric_name = 'accuracy'
+    WHERE m.output_key = 'accuracy' AND m.scope = 'overall'
 ''')
 ```
 
@@ -86,6 +92,42 @@ class MyCapabilityRun(CapabilityRunBase[MyConfig, MyOutputs]):
             for d in self.dataset_metadata
         ]
 ```
+
+Per-example tables
+------------------
+Results for every datum or box go in per-example tables: record classes
+that extend ``PerExampleRecord`` (a datum of a run is identified by
+``run_uid`` and ``datum_index``; ``datum_id`` names the source datum),
+returned from ``CapabilityRunBase.extract_per_example()`` as ``RecordBatch``
+column batches rather than one record per row. Batches check column types
+and nullability, not Pydantic constraints or validators; declare a fixed set
+of values as a ``Literal`` of strings, which is stored as text and checked.
+``AnalyticsStore.write()`` writes them after the aggregate table;
+``per_example=False`` skips them.
+They are not payload tables, so run URIs never point at them.
+
+```python
+class MyPerDatumRecord(PerExampleRecord, table_name="my_capability_per_datum"):
+    dataset_id: str
+    score: float
+
+
+class MyCapabilityRun(CapabilityRunBase[MyConfig, MyOutputs]):
+    def extract_per_example(self) -> list[RecordBatch]:
+        return [
+            RecordBatch.from_columns(
+                MyPerDatumRecord,
+                {
+                    "run_uid": self.run_uid,
+                    "dataset_id": self.dataset_metadata[0]["id"],
+                    "datum_index": self.outputs.datum_index,  # arrays, one value per row
+                    "datum_id": self.outputs.datum_ids,
+                    "datum_id_scheme": self.outputs.datum_id_schemes,
+                    "score": self.outputs.scores,
+                },
+            )
+        ]
+```
 """
 
 from checkmaite.core.analytics_store._provenance import (
@@ -95,12 +137,27 @@ from checkmaite.core.analytics_store._provenance import (
     get_provenance_defaults,
     reset_provenance,
 )
-from checkmaite.core.analytics_store._schema import BaseRecord, RunRecord, RunVersionRecord
+from checkmaite.core.analytics_store._schema import (
+    DATUM_ID_SCHEMES,
+    BaseRecord,
+    ClassLabelRecord,
+    DatasetRecord,
+    PerExampleRecord,
+    RecordBatch,
+    RunRecord,
+    RunVersionRecord,
+    TableRecord,
+)
 from checkmaite.core.analytics_store._storage import ParquetBackend, StorageBackend, StorageWriteReceipt
 from checkmaite.core.analytics_store._store import AnalyticsStore
 
 __all__ = [
+    "DATUM_ID_SCHEMES",
     "BaseRecord",
+    "ClassLabelRecord",
+    "DatasetRecord",
+    "PerExampleRecord",
+    "RecordBatch",
     "AnalyticsStore",
     "ParquetBackend",
     "Provenance",
@@ -109,6 +166,7 @@ __all__ = [
     "RunVersionRecord",
     "StorageBackend",
     "StorageWriteReceipt",
+    "TableRecord",
     "configure_provenance",
     "get_provenance_defaults",
     "reset_provenance",

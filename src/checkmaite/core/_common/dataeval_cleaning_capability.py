@@ -4,17 +4,19 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
 import pandas as pd
+import polars as pl
 from dataeval import Metadata
 from dataeval.core import image_stats, label_stats
 from dataeval.flags import ImageStats
 from dataeval.quality import Outliers
 from dataeval.types import SourceIndex
 from dataeval.utils.thresholds import ZScoreThreshold
+from pydantic import Field
 
 if TYPE_CHECKING:
     from dataeval.core import LabelStatsResult, StatsResult
@@ -22,13 +24,19 @@ if TYPE_CHECKING:
 
 
 from checkmaite import cache_path
+from checkmaite.core._common.datum_factors import DatumFactorCollector, datum_factor_batch, warn_skipped_factors
+from checkmaite.core._common.datum_ids import dataset_datum_ids
 from checkmaite.core._utils import (
     CHECKMAITE_PLUGINS_UNSUPPORTED_INSTALL_HINT,
     deprecated,
     requires_optional_dependency,
     squash_repeated_warnings,
 )
-from checkmaite.core.analytics_store._schema import BaseRecord
+from checkmaite.core.analytics_store._schema import (
+    BaseRecord,
+    PerExampleRecord,
+    RecordBatch,
+)
 from checkmaite.core.capability_core import (
     Capability,
     CapabilityConfigBase,
@@ -152,6 +160,78 @@ class DataevalCleaningRecord(BaseRecord, table_name="dataeval_cleaning"):
 class DataevalCleaningConfig(CapabilityConfigBase):
     """Configuration options for the Cleaning capability."""
 
+    per_example: bool = Field(
+        default=True,
+        description=(
+            "Also identify every datum so per-image statistics, outliers and duplicate groups are written to the "
+            "analytics store's per-example tables, with the datums' metadata factors (datum_factors)."
+        ),
+    )
+
+
+# Per-image statistics written to ``dataeval_cleaning_per_datum``, by the outputs they come from.
+_PER_DATUM_DIMENSION_STATS = ("width", "height", "channels", "size", "aspect_ratio", "depth")
+_PER_DATUM_VISUAL_STATS = ("brightness", "contrast", "darkness", "sharpness", "missing", "zeros")
+
+
+class DataevalCleaningPerDatumRecord(PerExampleRecord, table_name="dataeval_cleaning_per_datum"):
+    """One row per image of a DataEval Cleaning run: its statistics, outlier flag and duplicate membership.
+
+    Statistics are as in the cleaning report (brightness and darkness on the
+    0-255 display range). ``is_outlier`` is true when any of the image's
+    dimension or visual statistics is a z-score outlier; the statistics
+    are in ``dataeval_cleaning_outliers``. ``is_exact_duplicate`` and
+    ``is_near_duplicate`` mark membership of a duplicate group; the groups are
+    in ``dataeval_cleaning_duplicates``.
+    """
+
+    dataset_id: str
+    label_count: int
+    width: float | None
+    height: float | None
+    channels: float | None
+    size: float | None
+    aspect_ratio: float | None
+    depth: float | None
+    brightness: float | None
+    contrast: float | None
+    darkness: float | None
+    sharpness: float | None
+    missing: float | None
+    zeros: float | None
+    is_outlier: bool
+    outlier_count: int
+    is_exact_duplicate: bool
+    is_near_duplicate: bool
+
+
+class DataevalCleaningOutlierRecord(PerExampleRecord, table_name="dataeval_cleaning_outliers"):
+    """One row per outlying statistic of an image, or of a box when ``box_index`` is set.
+
+    ``box_index`` is the box's position among the image's targets (object
+    detection only). ``metric_value`` is the statistic's value; ``ratio_*``
+    metrics are box-to-image ratios above 1, which a box inside its image
+    cannot have.
+    """
+
+    dataset_id: str
+    box_index: int | None = None
+    metric_name: str
+    metric_value: float | None
+
+
+class DataevalCleaningDuplicateRecord(PerExampleRecord, table_name="dataeval_cleaning_duplicates"):
+    """One row per member of a duplicate group of a DataEval Cleaning run.
+
+    ``kind`` is ``"exact"`` (identical pixels) or ``"near"`` (perceptually
+    similar). Datums with the same ``kind`` and ``group_id`` are duplicates of
+    each other.
+    """
+
+    dataset_id: str
+    kind: Literal["exact", "near"]
+    group_id: int
+
 
 class DataevalCleaningDuplicatesOutputs(CapabilityOutputsBase):
     exact: Sequence[Sequence[int]] | None
@@ -214,6 +294,14 @@ class DataevalCleaningLabelStatsOutputs(CapabilityOutputsBase):
 
 
 class DataevalCleaningOutputs(CapabilityOutputsBase):
+    """Cleaning results.
+
+    ``datum_ids`` and ``datum_id_schemes`` identify the dataset's datums by
+    position, when the config's ``per_example`` is set, and
+    ``datum_factors`` holds their metadata factors, as columns for the
+    ``datum_factors`` table.
+    """
+
     duplicates: DataevalCleaningDuplicatesOutputs
     image_outliers: dict[int, dict[str, float]]
 
@@ -222,11 +310,54 @@ class DataevalCleaningOutputs(CapabilityOutputsBase):
     label_stats: DataevalCleaningLabelStatsOutputs
     box_outliers: dict[int, dict[str, float]] | None
     box_stats: DataevalCleaningStatsOutputs | None
+    datum_ids: list[str] | None = None
+    datum_id_schemes: list[str] | None = None
+    datum_factors: dict[str, list[Any]] | None = None
 
 
 class DataevalCleaningRun(CapabilityRunBase[DataevalCleaningConfig, DataevalCleaningOutputs]):
     config: DataevalCleaningConfig
     outputs: DataevalCleaningOutputs
+
+    def extract_per_example(self) -> list[RecordBatch]:
+        """Extract per-image statistics and flags, outlying statistics, duplicate groups and ``datum_factors``."""
+        outputs = self.outputs
+        if outputs.datum_ids is None or outputs.datum_id_schemes is None:
+            return []
+        ids = pl.Series("datum_id", outputs.datum_ids, dtype=pl.String)
+        schemes = pl.Series("datum_id_scheme", outputs.datum_id_schemes, dtype=pl.String)
+        tables: list[tuple[type[PerExampleRecord], dict[str, Any]]] = [
+            (DataevalCleaningPerDatumRecord, _per_datum_columns(outputs, len(ids))),
+            (DataevalCleaningOutlierRecord, _outlier_columns(outputs)),
+            (DataevalCleaningDuplicateRecord, _duplicate_columns(outputs)),
+        ]
+        batches = []
+        for record_type, columns in tables:
+            datum_index = pl.Series("datum_index", columns.pop("datum_index"), dtype=pl.Int64)
+            if not len(datum_index):
+                continue
+            batches.append(
+                RecordBatch.from_columns(
+                    record_type,
+                    {
+                        "run_uid": self.run_uid,
+                        "dataset_id": self.dataset_metadata[0]["id"],
+                        "datum_index": datum_index,
+                        "datum_id": ids.gather(datum_index),
+                        "datum_id_scheme": schemes.gather(datum_index),
+                        **columns,
+                    },
+                )
+            )
+        if outputs.datum_factors is not None:
+            factors = datum_factor_batch(
+                outputs.datum_factors,
+                dataset_id=self.dataset_metadata[0]["id"],
+                datum_ids=ids,
+                datum_id_schemes=schemes,
+            )
+            batches.extend([factors] if factors is not None else [])
+        return batches
 
     @requires_optional_dependency("gradient", install_hint=CHECKMAITE_PLUGINS_UNSUPPORTED_INSTALL_HINT)
     @deprecated(replacement="collect_md_report")
@@ -446,6 +577,65 @@ class DataevalCleaningRun(CapabilityRunBase[DataevalCleaningConfig, DataevalClea
         ]
 
 
+def _per_datum_columns(outputs: DataevalCleaningOutputs, n_datums: int) -> dict[str, Any]:
+    """Per-image statistics, outlier flags and duplicate flags, by datum index."""
+    image_stats = outputs.image_stats
+    rows = np.asarray([source.item for source in image_stats.source_index], dtype=np.int64)
+    columns: dict[str, Any] = {"datum_index": np.arange(n_datums)}
+    for group, names in (
+        (image_stats.dim_stats, _PER_DATUM_DIMENSION_STATS),
+        (image_stats.vis_stats, _PER_DATUM_VISUAL_STATS),
+    ):
+        for name in names:
+            values = np.full(n_datums, np.nan)
+            values[rows] = np.asarray(getattr(group, name), dtype=np.float64).reshape(len(rows))
+            columns[name] = pl.Series(name, values).fill_nan(None)
+    label_counts = np.zeros(n_datums, dtype=np.int64)
+    per_image = np.asarray(outputs.label_stats.label_counts_per_image, dtype=np.int64)
+    label_counts[: len(per_image)] = per_image
+    columns["label_count"] = label_counts
+    outlier_count = np.zeros(n_datums, dtype=np.int64)
+    for index, metrics in outputs.image_outliers.items():
+        outlier_count[int(index)] = len(metrics)
+    columns["outlier_count"] = outlier_count
+    columns["is_outlier"] = outlier_count > 0
+    for kind in ("exact", "near"):
+        flags = np.zeros(n_datums, dtype=bool)
+        for group in getattr(outputs.duplicates, kind) or []:
+            flags[np.asarray(group, dtype=np.int64)] = True
+        columns[f"is_{kind}_duplicate"] = flags
+    return columns
+
+
+def _outlier_columns(outputs: DataevalCleaningOutputs) -> dict[str, list[Any]]:
+    """One entry per outlying image or box statistic."""
+    columns: dict[str, list[Any]] = {"datum_index": [], "box_index": [], "metric_name": [], "metric_value": []}
+    sources: list[tuple[dict[int, dict[str, float]], DataevalCleaningStatsOutputs | None]] = [
+        (outputs.image_outliers, None),
+        (outputs.box_outliers or {}, outputs.box_stats),
+    ]
+    for outliers, box_stats in sources:
+        for index, metrics in sorted(outliers.items()):
+            source = box_stats.source_index[int(index)] if box_stats is not None else None
+            for name, value in metrics.items():
+                columns["datum_index"].append(int(source.item) if source is not None else int(index))
+                columns["box_index"].append(None if source is None else source.target)
+                columns["metric_name"].append(name)
+                columns["metric_value"].append(float(value) if np.isfinite(value) else None)
+    return columns
+
+
+def _duplicate_columns(outputs: DataevalCleaningOutputs) -> dict[str, list[Any]]:
+    columns: dict[str, list[Any]] = {"datum_index": [], "kind": [], "group_id": []}
+    for kind in ("exact", "near"):
+        for group_id, group in enumerate(getattr(outputs.duplicates, kind) or []):
+            for index in group:
+                columns["datum_index"].append(int(index))
+                columns["kind"].append(kind)
+                columns["group_id"].append(group_id)
+    return columns
+
+
 class DataevalCleaningBase(Capability[DataevalCleaningOutputs, TDataset, TModel, TMetric, DataevalCleaningConfig]):
     """
     Performs dataset cleaning by identifying duplicates (exact and near)
@@ -455,6 +645,8 @@ class DataevalCleaningBase(Capability[DataevalCleaningOutputs, TDataset, TModel,
 
     _RUN_TYPE = DataevalCleaningRun
     cache_dependencies = ("dataeval",)
+    # 2: config and outputs gained per-example datum IDs.
+    version = "2"
 
     @classmethod
     def _create_config(cls) -> DataevalCleaningConfig:
@@ -543,6 +735,8 @@ class DataevalCleaningBase(Capability[DataevalCleaningOutputs, TDataset, TModel,
             )
 
         metadata = Metadata(dataset)
+        # Kept for _datum_id_outputs, so datum IDs and factors need no second pass over the dataset.
+        self._datum_metadata = metadata.raw
 
         label_stats_result = label_stats(
             metadata.class_labels,
@@ -551,6 +745,25 @@ class DataevalCleaningBase(Capability[DataevalCleaningOutputs, TDataset, TModel,
             image_count=len(dataset),
         )
         return stats, label_stats_result
+
+    def _datum_id_outputs(self, dataset: TDataset, config: DataevalCleaningConfig) -> dict[str, Any]:
+        """Return the per-example outputs: datum IDs, their schemes and ``datum_factors``; nothing when off.
+
+        Uses the datum metadata DataEval read in :meth:`_run_basic_stats`, in
+        this process, so neither the IDs nor the factors need another pass
+        over the dataset. Failing that, it uses the dataset's ``get_metadata``,
+        or else reads every datum once.
+        """
+        datum_metadata = getattr(self, "_datum_metadata", None)
+        self._datum_metadata = None
+        if not config.per_example:
+            return {}
+        if datum_metadata is not None and len(datum_metadata) != len(dataset):
+            datum_metadata = None
+        factors = DatumFactorCollector()
+        datum_ids, schemes = dataset_datum_ids(dataset, datum_metadata=datum_metadata, factors=factors)
+        warn_skipped_factors(factors.skipped, stacklevel=3)
+        return {"datum_ids": datum_ids, "datum_id_schemes": schemes, "datum_factors": factors.columns()}
 
     def _compute_basic_outliers(self, stats: "StatsResult") -> dict[int, dict[str, float]]:
         """

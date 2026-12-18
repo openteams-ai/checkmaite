@@ -14,6 +14,7 @@ from checkmaite.core._common.maite_evaluation_capability import (
 from checkmaite.core._common.maite_evaluation_capability import (
     MaiteEvaluationRun as BaseMaiteEvaluationRun,
 )
+from checkmaite.core.object_detection._per_example_evaluation import ODPerExampleMetric
 
 ODPredictionBatches = Sequence[Sequence[od.TargetType]]
 ODCpuPredictionPostprocessor = Callable[[ODPredictionBatches], Sequence[Sequence[od.TargetType]]]
@@ -66,11 +67,69 @@ class MaiteEvaluationConfig(BaseMaiteEvaluationConfig):
         ),
     )
 
+    per_example_iou_threshold: float = Field(
+        default=0.5,
+        gt=0,
+        le=1,
+        allow_inf_nan=False,
+        description="Minimum IoU for a detection to match a same-class ground-truth box in per-example results.",
+    )
+    per_example_min_score: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description=(
+            "If set, detections scored below this are left out of per-example results, to limit their size. "
+            "By default every detection is kept, whatever its score, including negative scores such as logits. "
+            "Per-box outcomes at higher score thresholds are unaffected. Must not exceed "
+            "per_example_score_threshold."
+        ),
+    )
+    per_example_score_threshold: float = Field(
+        default=0.5,
+        allow_inf_nan=False,
+        description=(
+            "Score threshold for the per-image true positive, false positive and false negative counts. "
+            "Must be at least per_example_min_score, if that is set."
+        ),
+    )
+
     @model_validator(mode="after")
     def _validate_nms_settings(self) -> "MaiteEvaluationConfig":
         if self.class_agnostic_nms and self.nms_iou_threshold is None:
             raise ValueError("class_agnostic_nms=True requires nms_iou_threshold.")
         return self
+
+    @model_validator(mode="after")
+    def _validate_per_example_settings(self) -> "MaiteEvaluationConfig":
+        if not self.per_example:
+            # The whole config is in the run UID, so a setting with no effect would give runs with the
+            # same results different UIDs. Rejected rather than left out of the UID.
+            fields = type(self).model_fields
+            ineffective = [
+                name
+                for name, field in fields.items()
+                if name in _PER_EXAMPLE_FIELDS and getattr(self, name) != field.get_default(call_default_factory=True)
+            ]
+            if ineffective:
+                named = ", ".join(f"{name} ({getattr(self, name)!r})" for name in ineffective)
+                raise ValueError(
+                    f"{named} {'has' if len(ineffective) == 1 else 'have'} no effect unless per_example=True. "
+                    f"Set per_example=True, or leave the per-example settings at their defaults: they are part "
+                    f"of the run UID, so a setting with no effect would give identical runs different UIDs."
+                )
+        # Detections below per_example_min_score are dropped before the per-image counts, so a lower
+        # count threshold would silently miss detections scored between the two.
+        if self.per_example_min_score is not None and self.per_example_min_score > self.per_example_score_threshold:
+            raise ValueError(
+                f"per_example_min_score ({self.per_example_min_score}) must not exceed "
+                f"per_example_score_threshold ({self.per_example_score_threshold}): detections scored "
+                f"below per_example_min_score are left out before the per-image counts are made."
+            )
+        return self
+
+
+# Settings of per-example results only, which do not change the predictions the metrics see.
+_PER_EXAMPLE_FIELDS = {"per_example_iou_threshold", "per_example_min_score", "per_example_score_threshold"}
 
 
 class MaiteEvaluationRun(BaseMaiteEvaluationRun[MaiteEvaluationConfig]):
@@ -165,6 +224,15 @@ class MaiteEvaluation(MaiteEvaluationBase[od.Dataset, od.Model, od.Metric, Maite
     def _create_config(cls) -> MaiteEvaluationConfig:
         return MaiteEvaluationConfig()
 
+    def _per_example_metric(self, config: MaiteEvaluationConfig) -> ODPerExampleMetric:
+        if not isinstance(config, MaiteEvaluationConfig):
+            raise TypeError("Object-detection MaiteEvaluation requires an object-detection MaiteEvaluationConfig.")
+        return ODPerExampleMetric(
+            iou_threshold=config.per_example_iou_threshold,
+            min_score=config.per_example_min_score,
+            score_threshold=config.per_example_score_threshold,
+        )
+
     def _cpu_prediction_postprocessor(
         self, config: MaiteEvaluationConfig
     ) -> tuple[ODCpuPredictionPostprocessor | None, str | None]:
@@ -182,7 +250,7 @@ class MaiteEvaluation(MaiteEvaluationBase[od.Dataset, od.Model, od.Metric, Maite
         # postprocessing fields therefore invalidate stale evaluations by default,
         # while base execution settings such as batch_size remain excluded.
         base_config_fields = set(BaseMaiteEvaluationConfig.model_fields)
-        cpu_prediction_postprocessor_id = config.model_dump_json(exclude=base_config_fields)
+        cpu_prediction_postprocessor_id = config.model_dump_json(exclude=base_config_fields | _PER_EXAMPLE_FIELDS)
         return (
             lambda predictions: self._cpu_postprocess_predictions(predictions, config),
             cpu_prediction_postprocessor_id,

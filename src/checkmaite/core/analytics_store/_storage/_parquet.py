@@ -1,21 +1,22 @@
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import polars as pl
 from fsspec import AbstractFileSystem
 from upath import UPath
 
-from checkmaite.core.analytics_store._schema import BaseRecord
+from checkmaite.core.analytics_store._schema import BaseRecord, RecordBatch
 from checkmaite.core.analytics_store._storage._base import StorageWriteReceipt
 
 _RUNS_BASE_KEY = ["run_uid", "capability_table", "entity_type", "entity_id"]
 _RUNS_EVENT_KEY = [*_RUNS_BASE_KEY, "run_event_id"]
 _RUN_VERSIONS_KEY = ["run_uid", "kind", "name"]
-# Tables the store fills itself; they describe runs and hold no capability payload.
-_STORE_TABLES = frozenset({"runs", "run_versions"})
+_CLASS_LABELS_KEY = ["run_uid", "source", "entity_id", "class_index"]
+# The key of a table whose record class does not declare another: rows are kept per run.
+_RUN_KEY = ("run_uid",)
 # Object stores whose new objects become visible only once their upload completes, so a table
 # file can be written directly under its final key. Matches the remote protocols in
 # ``checkmaite.jobs._store.REMOTE_ARTIFACT_STORE_PROTOCOLS``; core does not import the jobs layer.
@@ -33,9 +34,48 @@ def _existing_keys(existing_lf: pl.LazyFrame, keys: list[str], batch: pl.DataFra
 
     A key column that held only nulls in the stored files, such as ``run_event_id``
     before any job wrote one, reads with the null type, which cannot be joined
-    with the batch's string column.
+    with the batch's string column. Only the batch's runs are read: every key
+    starts with ``run_uid``, and filtering on it lets the scan skip other runs'
+    files.
     """
-    return existing_lf.select(keys).unique().collect().cast({key: batch.schema[key] for key in keys})
+    stored = _rows_of_batch_runs(existing_lf, batch).select(keys).unique().collect()
+    return stored.cast({key: batch.schema[key] for key in keys})
+
+
+def _rows_of_batch_runs(existing_lf: pl.LazyFrame, batch: pl.DataFrame) -> pl.LazyFrame:
+    """The stored rows whose ``run_uid`` is one of the batch's."""
+    return existing_lf.filter(pl.col("run_uid").is_in(batch.get_column("run_uid").unique().to_list()))
+
+
+# The columns of a dataset table row that name its datum.
+_DATUM_IDENTITY = ["dataset_id", "datum_index", "datum_id_scheme", "datum_id"]
+
+
+def _check_datum_identity(table_name: str, identities: pl.DataFrame) -> None:
+    """Raise if ``identities``, distinct rows of :data:`_DATUM_IDENTITY`, give one datum two IDs of one scheme.
+
+    Within one ``dataset_id`` a ``datum_index`` must always name the same
+    datum, so a dataset table keeps the first rows written for it. A subset
+    or reordering of a dataset written under the dataset's ``id``, such as a
+    DataEval ``View``, breaks that, and its rows would silently join another
+    datum's. Index IDs are positions, so they cannot tell; other schemes can.
+    """
+    conflicts = (
+        identities.filter(pl.col("datum_id_scheme") != "index")
+        .group_by("dataset_id", "datum_index", "datum_id_scheme")
+        .agg(pl.col("datum_id").unique().sort())
+        .filter(pl.col("datum_id").list.len() > 1)
+        .sort("dataset_id", "datum_index")
+    )
+    if conflicts.height:
+        first = conflicts.row(0, named=True)
+        raise ValueError(
+            f"Dataset table {table_name!r} would name datum {first['datum_index']} of dataset "
+            f"{first['dataset_id']!r} with different {first['datum_id_scheme']} IDs {first['datum_id']} "
+            f"({conflicts.height} datum(s) in all). Within one dataset id, a datum index must always name the same "
+            f"datum: a subset or reordering of a dataset, such as a DataEval View, is a different dataset and needs "
+            f"its own id."
+        )
 
 
 class ParquetBackend:
@@ -51,6 +91,8 @@ class ParquetBackend:
                 {timestamp}.parquet
             runs/
                 {timestamp}.parquet
+            class_labels/
+                {timestamp}.parquet
 
     This layout is intentionally simple — plain Parquet in flat
     directories — so that the files are directly readable by any tool
@@ -58,6 +100,11 @@ class ParquetBackend:
     without requiring awareness of a custom directory convention.
     Date-based filtering uses the ``created_at`` column in SQL rather
     than physical partitioning.
+
+    It is a backend for testing and single users, and allows one writer at
+    a time: a write checks the stored keys and then adds a file, so two
+    processes writing the same keys at once, such as two runs on one
+    dataset, can both store them.
 
     Parameters
     ----------
@@ -89,6 +136,28 @@ class ParquetBackend:
             # fidelity in the Parquet file and breaking temporal SQL comparisons.
             batches[record.table_name].append(record.model_dump(mode="python"))
         return batches
+
+    @staticmethod
+    def _record_frame(record_type: type[BaseRecord], rows: list[dict[str, Any]]) -> pl.DataFrame:
+        """Build a table's frame from record rows, with the columns' declared types.
+
+        Polars infers a column's type from its values, so a column holding only
+        nulls in this write, such as an optional ``class_name``, would be written
+        as ``Null``. Each file would then have a different type for the column,
+        and reading the table folder directly, with a pyarrow dataset or a Polars
+        glob scan, fails when a ``Null`` file comes first. Casting to the record
+        class's declared types (:meth:`BaseRecord.polars_schema`) writes the
+        column with its type instead.
+
+        A table has one record class; one whose fields have no single column
+        type, such as ``int | str``, keeps the inferred types.
+        """
+        frame = pl.DataFrame(rows, infer_schema_length=None)
+        try:
+            declared = record_type.polars_schema()
+        except TypeError:
+            return frame
+        return frame.cast({name: dtype for name, dtype in declared.items() if name in frame.columns})
 
     @staticmethod
     def _validate_schema_compatibility(
@@ -211,17 +280,101 @@ class ParquetBackend:
 
     @staticmethod
     def _dedupe_payload_batch(batch: pl.DataFrame, existing_lf: pl.LazyFrame) -> pl.DataFrame:
-        existing_uids = existing_lf.select("run_uid").unique().collect().to_series().to_list()
+        existing_uids = (
+            _rows_of_batch_runs(existing_lf, batch).select("run_uid").unique().collect().to_series().to_list()
+        )
         return batch.filter(~pl.col("run_uid").is_in(existing_uids))
+
+    @staticmethod
+    def _first_batch_rows(table_name: str, parts: Sequence[pl.DataFrame], key: Sequence[str]) -> pl.DataFrame:
+        """Concatenate ``parts`` keeping, for each value of ``key``, only the rows of the first part that has it.
+
+        Dataset table rows have no ``run_uid`` to tell runs apart, so the store's
+        batches, passed in run order, are told apart by position. Raises
+        ``ValueError`` if two parts name one datum with different IDs (see
+        :func:`_check_datum_identity`).
+        """
+        if len(parts) == 1:
+            return parts[0]
+        if all(name in parts[0].columns for name in _DATUM_IDENTITY):
+            _check_datum_identity(table_name, pl.concat([part.select(_DATUM_IDENTITY).unique() for part in parts]))
+        numbered = [part.with_columns(pl.lit(index, pl.Int64).alias("__part")) for index, part in enumerate(parts)]
+        combined = pl.concat(numbered)
+        return combined.filter(pl.col("__part") == pl.col("__part").first().over(list(key))).drop("__part")
+
+    @staticmethod
+    def _dedupe_key_batch(
+        table_name: str,
+        batch: pl.DataFrame,
+        existing_lf: pl.LazyFrame,
+        existing_schema: Mapping[str, pl.DataType],
+        key: Sequence[str],
+    ) -> pl.DataFrame:
+        """Drop the rows whose ``key`` is already stored.
+
+        Raises ``ValueError`` if a stored row names one of the batch's datums
+        with a different ``datum_id`` of the same scheme (see
+        :func:`_check_datum_identity`).
+        """
+        # Stored files without every key column, written before the table had them, cannot be compared.
+        if not all(name in existing_schema for name in key):
+            return batch
+        batch_keys = batch.select(key)
+        # Only stored rows of the batch's datasets and datum range can match, so the rest is not read.
+        index = batch_keys.get_column("datum_index")
+        candidates = existing_lf.filter(
+            pl.col("dataset_id")
+            .cast(pl.String)
+            .is_in(batch_keys.get_column("dataset_id").cast(pl.String).unique().to_list())
+            & pl.col("datum_index").is_between(index.min(), index.max())
+        )
+        queries = [candidates.select(key).unique()]
+        check_identity = all(name in existing_schema and name in batch.columns for name in _DATUM_IDENTITY)
+        if check_identity:
+            queries.append(candidates.select(_DATUM_IDENTITY).unique())
+        stored_frames = pl.collect_all(queries)
+        stored = stored_frames[0].cast(batch_keys.schema)
+        if check_identity:
+            identity_schema = batch.select(_DATUM_IDENTITY).schema
+            _check_datum_identity(
+                table_name,
+                pl.concat([batch.select(_DATUM_IDENTITY).unique(), stored_frames[1].cast(identity_schema)]).unique(),
+            )
+        kept = batch_keys.with_row_index("__row_nr").join(stored, on=list(key), how="anti").get_column("__row_nr")
+        return batch.select(pl.all().gather(kept.sort()))
 
     @classmethod
     def _dedupe_within_batch(cls, table_name: str, batch: pl.DataFrame) -> pl.DataFrame:
-        """Drop rows that repeat within one write, for the tables the store fills itself."""
+        """Drop rows that repeat within one write of the tables the store fills itself."""
         if table_name == "runs":
             return cls._dedupe_runs_within_batch(batch)
         if table_name == "run_versions":
             # The same run written twice in one call gives the same version rows twice.
             return batch.unique(subset=_RUN_VERSIONS_KEY, maintain_order=True)
+        if table_name == "class_labels":
+            return batch.unique(subset=_CLASS_LABELS_KEY, maintain_order=True)
+        # Payload rows are not deduplicated within a write; dataset table batches are by ``write_batches``.
+        return batch
+
+    @classmethod
+    def _dedupe_against_stored(
+        cls,
+        table_name: str,
+        batch: pl.DataFrame,
+        existing_lf: pl.LazyFrame,
+        existing_schema: Mapping[str, pl.DataType],
+        key: tuple[str, ...],
+    ) -> pl.DataFrame:
+        """Drop the rows of ``batch`` that the table already holds, by the table's key."""
+        if table_name == "runs":
+            return cls._dedupe_runs_batch(batch, existing_lf, dict(existing_schema))
+        if table_name == "class_labels":
+            existing = _existing_keys(existing_lf, _CLASS_LABELS_KEY, batch)
+            return batch.join(existing, on=_CLASS_LABELS_KEY, how="anti")
+        if key != _RUN_KEY:
+            return cls._dedupe_key_batch(table_name, batch, existing_lf, existing_schema, key)
+        if "run_uid" in existing_schema:
+            return cls._dedupe_payload_batch(batch, existing_lf)
         return batch
 
     def _scan_table(self, table_name: str, *, include_file_paths: str | None = None) -> pl.LazyFrame | None:
@@ -249,11 +402,27 @@ class ParquetBackend:
     def _write_impl(self, records: Sequence[BaseRecord]) -> StorageWriteReceipt:
         if not records:
             return StorageWriteReceipt()
+        # A table has one record class (see ``BaseRecord``).
+        record_types: dict[str, type[BaseRecord]] = {record.table_name: type(record) for record in records}
+        return self._write_frames(
+            {
+                table: self._record_frame(record_types[table], rows)
+                for table, rows in self._group_records(records).items()
+            },
+            {table: record_type.dedupe_key for table, record_type in record_types.items()},
+        )
 
+    def _write_frames(
+        self, frames: dict[str, pl.DataFrame], dedupe_keys: Mapping[str, tuple[str, ...]]
+    ) -> StorageWriteReceipt:
         run_table_files: dict[str, dict[str, str]] = defaultdict(dict)
+        # A run's payload table is the one its ``runs`` rows name, written in the same call.
+        runs = frames.get("runs")
+        payload_tables = set() if runs is None else set(runs.select("run_uid", "capability_table").unique().iter_rows())
 
-        for table_name, rows in self._group_records(records).items():
-            batch = self._dedupe_within_batch(table_name, pl.DataFrame(rows))
+        for table_name, frame in frames.items():
+            key = dedupe_keys.get(table_name, _RUN_KEY)
+            batch = self._dedupe_within_batch(table_name, frame)
 
             output_dir = self._table_path(table_name)
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -264,12 +433,7 @@ class ParquetBackend:
             if existing_lf is not None:
                 existing_schema = existing_lf.collect_schema()
                 self._validate_schema_compatibility(table_name, batch, existing_schema)
-
-                if table_name == "runs":
-                    batch = self._dedupe_runs_batch(batch, existing_lf, existing_schema)
-                elif "run_uid" in existing_schema:
-                    batch = self._dedupe_payload_batch(batch, existing_lf)
-
+                batch = self._dedupe_against_stored(table_name, batch, existing_lf, existing_schema, key)
                 if batch.is_empty():
                     continue
 
@@ -296,10 +460,10 @@ class ParquetBackend:
                 partial_file.fs.invalidate_cache(output_dir.path)
                 partial_file.rename(output_file)
 
-            if table_name not in _STORE_TABLES and "run_uid" in batch.columns:
-                run_uids = batch.get_column("run_uid").drop_nulls().unique().to_list()
-                for run_uid in run_uids:
-                    run_table_files[str(run_uid)][table_name] = output_file_str
+            if "run_uid" in batch.columns:
+                for run_uid in batch.get_column("run_uid").drop_nulls().unique().to_list():
+                    if (run_uid, table_name) in payload_tables:
+                        run_table_files[str(run_uid)][table_name] = output_file_str
 
         return StorageWriteReceipt(
             run_table_files={run_uid: dict(table_map) for run_uid, table_map in run_table_files.items()},
@@ -309,11 +473,15 @@ class ParquetBackend:
         """Write records to storage, batched by table.
 
         Records are grouped by table name and written as one Parquet
-        file per table per ``write()`` call.
+        file per table per ``write()`` call, in the order each table's
+        first record appears in ``records``.
 
         Dedupe semantics are table-specific:
         - capability payload tables and the ``run_versions`` table are
           idempotent by ``run_uid`` across repeated write calls,
+        - the ``class_labels`` table deduplicates by
+          ``(run_uid, source, entity_id, class_index)``, within and across
+          write calls,
         - the ``runs`` table deduplicates rows without ``run_event_id`` by
           mapping key ``(run_uid, capability_table, entity_type, entity_id)``,
           and rows with ``run_event_id`` by provenance-aware mapping key
@@ -325,6 +493,42 @@ class ParquetBackend:
         """Write records to storage and return concrete write metadata."""
         return self._write_impl(records)
 
+    def write_batches(self, batches: Sequence[RecordBatch]) -> None:
+        """Write column batches, such as per-example tables, one Parquet file per table.
+
+        Batches of the same table are combined first. Like capability payload
+        tables, each per-example table is idempotent by ``run_uid`` across
+        write calls. A dataset table, which has no ``run_uid``, keeps
+        instead the first rows written for each value of its record class's
+        ``dedupe_key``, across write calls and within one: of the batches in
+        one call, the first batch's rows for a key win. The store passes the
+        runs' batches in run order, so the first run's rows win. A dataset
+        table write raises ``ValueError``, and writes nothing to that table,
+        if it would give a datum of a dataset a different ``datum_id`` of the
+        same scheme than a stored row or another batch does, other than
+        ``"index"``.
+        """
+        frames: dict[str, list[pl.DataFrame]] = defaultdict(list)
+        dedupe_keys: dict[str, tuple[str, ...]] = {}
+        for batch in batches:
+            # The frame may have been changed in place since the batch was built.
+            batch.check()
+            frame = batch.frame
+            if frames[batch.table_name] and frames[batch.table_name][0].schema != frame.schema:
+                raise TypeError(f"Batches for table {batch.table_name!r} have different schemas.")
+            frames[batch.table_name].append(frame)
+            dedupe_keys[batch.table_name] = batch.record_type.dedupe_key
+        _ = self._write_frames(
+            {
+                table: pl.concat(parts)
+                if dedupe_keys[table] == _RUN_KEY
+                else self._first_batch_rows(table, parts, dedupe_keys[table])
+                for table, parts in frames.items()
+                if sum(map(len, parts))
+            },
+            dedupe_keys,
+        )
+
     def list_tables(self) -> list[str]:
         """List available tables in the store."""
         try:
@@ -335,11 +539,24 @@ class ParquetBackend:
             return []
 
     def get_run_uri(self, run_uid: str) -> str:
-        """Return concrete parquet file path for payload data associated with ``run_uid``."""
-        tables = [table_name for table_name in self.list_tables() if table_name not in _STORE_TABLES]
-        if not tables:
-            raise ValueError(f"Run UID {run_uid!r} not found: parquet store {str(self._path)!r} has no payload tables")
+        """Return the Parquet file holding ``run_uid``'s payload rows.
 
+        The payload table is the one the run's ``runs`` rows name as its
+        ``capability_table``.
+        """
+        runs = self._scan_table("runs")
+        tables = (
+            []
+            if runs is None
+            else runs.filter(pl.col("run_uid") == run_uid)
+            .select("capability_table")
+            .unique()
+            .collect()
+            .to_series()
+            .to_list()
+        )
+        if len(tables) > 1:
+            raise ValueError(f"Run UID {run_uid!r} names several payload tables in 'runs': {sorted(tables)}")
         for table_name in tables:
             lf = self._scan_table(table_name, include_file_paths="__file_path")
             if lf is None or "run_uid" not in lf.collect_schema():

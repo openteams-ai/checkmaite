@@ -94,6 +94,8 @@ The job-submission layer relies on a few store-level properties:
 
 Backend-specific storage mechanics, table layouts, deduplication keys, and
 concurrency guarantees belong to the analytics-store backend implementation.
+[Analytics store tables](../../reference/analytics_store_tables.md) lists the
+tables CheckMAITE writes and the rules they follow.
 
 ## Provenance in run history
 
@@ -176,13 +178,14 @@ Avoid storing sensitive personal data directly in fields such as `user_id` or
 when possible. Plan retention and erasure procedures at the storage layer because
 analytics-store writes do not encrypt, redact, or delete historical rows.
 
-Payload tables and run history have separate deduplication semantics:
+Payload tables and run history have separate deduplication semantics; in each,
+queries see only the first rows written for a key:
 
-- payload tables remain idempotent by `run_uid`, so repeated writes do not create
-  duplicate payload artifacts;
-- `runs` preserves local idempotency by deduplicating rows without
+- payload tables remain idempotent by `run_uid`, so repeated writes do not add
+  payload rows that queries see;
+- `runs` preserves local idempotency by keying rows without
   `run_event_id` by `(run_uid, capability_table, entity_type, entity_id)`;
-- rows with explicit `run_event_id` are deduplicated by
+- rows with explicit `run_event_id` are keyed by
   `(run_uid, capability_table, entity_type, entity_id, run_event_id)`, so job
   submissions and other explicit run events of the same logical run can retain
   distinct provenance.

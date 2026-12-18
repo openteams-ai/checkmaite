@@ -62,6 +62,7 @@ nav:  # navigation links on sidebar
     - explanations/index.md
     - Saliency and explainability: explanations/saliency.md
     - "Distribution shift: drift and OOD detection": explanations/distribution_shift.md
+    - Per-example results: explanations/per_example_results.md
     - "Key concepts: capabilities, runs, and caches": development/key_concepts.md
     - Job submission overview: development/job_submission/index.md
     - Job protocol and lifecycle: development/job_submission/protocol.md
@@ -75,6 +76,7 @@ nav:  # navigation links on sidebar
     - Glossary: reference/glossary.md
     - Batch container: reference/container.md
     - Metrics: reference/metrics.md
+    - Analytics store tables: reference/analytics_store_tables.md
     - System requirements: reference/system_requirements.md
     - Conventions: reference/conventions.md
     - Job backend configuration: development/job_submission/configure_job_backend.md

@@ -17,7 +17,7 @@ from checkmaite.jobs._store import (
 )
 from checkmaite.jobs.backends.ray import RayJobBackend
 from checkmaite.jobs.backends.ray_simple import RaySimpleJobBackend
-from tests.test_jobs.fakes import EmptyTinyCapability, TinyCapability, TinyConfig, TinyDatasetCapability
+from tests.test_jobs.fakes import EmptyTinyCapability, TinyCapability, TinyConfig
 
 
 def test_artifact_store_config_is_independent_from_analytics_store(tmp_path: Path) -> None:
@@ -227,7 +227,7 @@ def test_job_store_write_uses_submitted_provenance_not_worker_process_defaults(
     monkeypatch.setattr(provenance_module, "_FROZEN_PROVENANCE_FIELDS", frozenset({"user_id"}))
 
     store = build_analytics_store({"backend": "parquet", "uri": str(tmp_path / "store")})
-    run = TinyDatasetCapability().run(
+    run = TinyCapability().run(
         datasets=[fake_ic_dataset_default],
         config=TinyConfig(text="client-provenance"),
         use_cache=False,
@@ -237,3 +237,23 @@ def test_job_store_write_uses_submitted_provenance_not_worker_process_defaults(
 
     result = store.query_sql("SELECT DISTINCT user_id FROM runs")
     assert result["user_id"].to_list() == ["client-user"]
+
+
+def test_write_run_and_get_store_uri_ignores_per_example_tables(
+    tmp_path: Path, fake_ic_model_default, fake_ic_dataset_default, fake_ic_metric_default
+) -> None:
+    from checkmaite.core.image_classification.maite_evaluation_capability import MaiteEvaluation
+
+    store = build_analytics_store({"backend": "parquet", "uri": str(tmp_path / "store")})
+    run = MaiteEvaluation().run(
+        models=[fake_ic_model_default], datasets=[fake_ic_dataset_default], metrics=[fake_ic_metric_default]
+    )
+
+    store_uri = write_run_and_get_store_uri(store, run)
+    # Written again, the URI comes from the existing rows, which include per-example files.
+    rewritten_uri = write_run_and_get_store_uri(store, run)
+
+    assert "maite_evaluation_ic_per_datum" in store.list_tables()
+    assert store_uri is not None
+    assert "/maite_evaluation/" in store_uri
+    assert rewritten_uri == store_uri == store.get_run_uri(run.run_uid)

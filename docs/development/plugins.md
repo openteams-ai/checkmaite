@@ -196,6 +196,11 @@ def ic_exports() -> Mapping[str, Any]:
 standard CheckMAITE [capability pattern](key_concepts.md). The subclass must
 set `task` to the name of a registered evaluation task, such as
 `task = "object_detection"`; running a capability without one raises.
+If the capability writes to the analytics store, start the `table_name` of
+each of its record classes with the plugin's name, such as
+`debiaser_results`, so that its tables cannot collide with CheckMAITE's or
+another plugin's; see
+[Table names](../reference/analytics_store_tables.md#table-names).
 
 Once installed (`pip install checkmaite-plugin-debiaser`), the capability is
 automatically available:

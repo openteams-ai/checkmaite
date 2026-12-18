@@ -2,6 +2,7 @@ import pytest
 import torch
 
 from checkmaite.core._common.maite_evaluation_capability import (
+    NO_NUMERIC_RESULT_KEY,
     MaiteEvaluationConfig,
     MaiteEvaluationOutputs,
     MaiteEvaluationRun,
@@ -54,6 +55,90 @@ def test_maite_evaluation_extract_preserves_overall_and_class_metrics() -> None:
         ("overall", None, 0.75),
         ("class", "cat", 0.5),
     }
+
+
+def _overall_rows(run: MaiteEvaluationRun) -> dict[tuple[str, str], tuple[float | None, bool]]:
+    return {
+        (record.metric_id, record.output_key): (record.output_value, record.is_primary)
+        for record in run.extract()
+        if record.scope == "overall"
+    }
+
+
+def test_a_metric_with_only_an_array_result_gets_a_marker_record(
+    fake_ic_model_default, fake_ic_dataset_default, fake_ic_metric_default
+) -> None:
+    from tests.conftest import FakeICMetric
+
+    confusion = FakeICMetric(
+        calculated_metrics={"confusion": torch.eye(2)}, metric_metadata={"id": "confusion"}, return_key="confusion"
+    )
+    run = MaiteEvaluation().run(
+        datasets=[fake_ic_dataset_default],
+        metrics=[fake_ic_metric_default, confusion],
+        models=[fake_ic_model_default],
+        use_cache=False,
+    )
+
+    rows = _overall_rows(run)
+    assert rows[("confusion", NO_NUMERIC_RESULT_KEY)] == (None, False)
+    assert [key for metric_id, key in rows if metric_id == "confusion"] == [NO_NUMERIC_RESULT_KEY]
+    # The numeric metric's records are unchanged: one per numeric value, and no marker.
+    metric_id = fake_ic_metric_default.metadata["id"]
+    numeric = run.outputs.metrics[metric_id]
+    assert numeric.scalar_values
+    assert [(key, value) for (mid, key), value in rows.items() if mid == metric_id] == [
+        (key, (value, key == numeric.overall_metric_name)) for key, value in numeric.scalar_values.items()
+    ]
+    assert run.outputs.metrics["confusion"].scalar_values == {}
+
+
+@pytest.mark.parametrize("undefined", [float("nan"), float("inf"), torch.tensor(float("nan")), None])
+def test_undefined_results_get_null_valued_records_under_their_own_key(
+    undefined, fake_ic_model_default, fake_ic_dataset_default
+) -> None:
+    from tests.conftest import FakeICMetric
+
+    metric = FakeICMetric(
+        calculated_metrics={"accuracy": torch.tensor(0.5), "precision": undefined, "curve": torch.arange(3)},
+        metric_metadata={"id": "scores"},
+        return_key="accuracy",
+    )
+    run = MaiteEvaluation().run(
+        datasets=[fake_ic_dataset_default],
+        metrics=[metric],
+        models=[fake_ic_model_default],
+        config=MaiteEvaluationConfig(metric_keys={"scores": "accuracy"}, per_example=False),
+        use_cache=False,
+    )
+
+    assert _overall_rows(run) == {("scores", "accuracy"): (0.5, True), ("scores", "precision"): (None, False)}
+    # scalar_values and the highlighted value leave the undefined value out, as before.
+    assert run.outputs.metrics["scores"].scalar_values == {"accuracy": 0.5}
+    assert run.outputs.metrics["scores"].overall_metric_value == 0.5
+
+
+def test_a_metric_with_only_undefined_results_gets_no_marker() -> None:
+    run = MaiteEvaluationRun(
+        capability_id="maite-evaluation",
+        config=MaiteEvaluationConfig(),
+        dataset_metadata=[{"id": "dataset"}],
+        model_metadata=[{"id": "model"}],
+        metric_metadata=[{"id": "ratio"}],
+        outputs=MaiteEvaluationOutputs(
+            metrics={
+                "ratio": MaiteMetricResult(
+                    metric_id="ratio",
+                    overall_metric_name=None,
+                    result={"ratio": None},
+                    scalar_values={},
+                    class_metrics=None,
+                )
+            }
+        ),
+    )
+
+    assert _overall_rows(run) == {("ratio", "ratio"): (None, False)}
 
 
 def test_maite_evaluation_rejects_malformed_per_class_metric(

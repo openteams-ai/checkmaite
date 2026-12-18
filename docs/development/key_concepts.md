@@ -354,13 +354,38 @@ the thing changes, the ID must change too:
   predictions changes: preprocessing, resizing, normalisation, postprocessing
   such as NMS or confidence thresholds, precision, or seeds and sampling
   settings (see [Stochastic Inference](#stochastic-inference)).
-- **`dataset_id`** (`dataset.metadata["id"]`): change it when images, labels
-  or metadata change, or when the dataset wrapper transforms them differently.
+- **`dataset_id`** (`dataset.metadata["id"]`): change it when anything in
+  the dataset changes: images, labels or datum metadata, which datums it holds
+  (a subset is a new dataset) or their order, or how the dataset wrapper
+  transforms them. The analytics store relies on this too: it stores facts
+  about a dataset's datums, such as their metadata, once per `dataset_id` and
+  identifies a datum by its position in the dataset (see
+  [Analytics store tables](../reference/analytics_store_tables.md#datasets)).
 - **`augmentation_id`** (`augmentation.metadata["id"]`): change it when the
   augmentation, its parameters, or the library code that implements it
   change, including an upgrade of that library.
 - **`metric_id`** (`metric.metadata["id"]`): change it when the metric or its
   settings change.
+
+**Pass a dataset, not a loader.** CheckMAITE reads datasets in index order
+and relies on `dataset[i]` naming the same datum every time. If you pass a
+`dataloader` to `evaluate` or `predict`, caching is turned off with a warning,
+and the loader must return datums in index order: no `shuffle`, no random
+sampler, no `in_order=False`, and no multi-worker `IterableDataset`. A
+multi-worker PyTorch `DataLoader` with `shuffle=False` keeps index order and is
+safe. A dataset whose order changes between instances needs a new `id` for
+each order.
+
+CheckMAITE reads only two keys of dataset and model metadata: `id`, which
+identifies the dataset or model, and `index2label`, which names its classes
+(the analytics store's `class_labels` table). MAITE allows other keys, and
+CheckMAITE accepts them, but a run does not record them: they are dropped when
+the run is built and appear in no cache entry, report or analytics table.
+Because the run UID hashes only the IDs, a key kept in the run would be
+returned stale by a cached run with the same IDs. If a dataset or model changes
+in a way that matters to a result, it is a different dataset or model and needs
+a new `id`. If what matters is how a run uses them, such as a threshold or a
+subset, put it in the capability config. Both change the run UID.
 
 > ⚠️ **Important:** If you run the same model, dataset, augmentation or
 > metric under the same ID but with different underlying content, you will get
@@ -755,8 +780,16 @@ Records follow these rules:
 
 - **Scalar fields only** — `str`, `int`, `float`, `bool`, `bytes`, `datetime`,
   or `Optional` variants. No lists, dicts, or nested models.
+- **`extract()` flattens** — it is where a capability turns its outputs into
+  flat rows. Anything that is not a scalar, such as a list, an array or a
+  per-class breakdown, must be flattened by the capability into several rows,
+  one per value; whatever `extract()` does not flatten is not stored.
 - **One table per capability** — each `Record` subclass declares a `table_name`
-  (e.g., `"dataeval_cleaning"`).
+  (e.g., `"dataeval_cleaning"`), and a table name belongs to one record class.
+  Outside CheckMAITE, such as in a plugin, start the table name with your
+  package or plugin name (e.g., `"myplugin_robustness"`) so it cannot collide
+  with CheckMAITE's tables or another plugin's; see
+  [Table names](../reference/analytics_store_tables.md#table-names).
 - **Cross-capability JOINs** — single-dataset capabilities include a
   `dataset_id` field, enabling queries like:
 
@@ -772,7 +805,20 @@ Records follow these rules:
     (`reference_dataset_id`, `evaluation_dataset_id`) and can JOIN on either
     side.
 
-- **Idempotent writes** — records are deduplicated by `run_uid` across write calls.
+- **Column types are fixed** — a store refuses writes whose column types differ
+  from the stored ones, so changing the type of an existing column would make
+  users' existing stores refuse writes to that table. Add a new column or
+  table instead. A test compares the logical column types, such as `string`
+  or `int64`, of CheckMAITE's own record classes with a snapshot,
+  `tests/test_core/test_analytics_store/record_schemas.json`. It fails on a
+  changed column type or a removed column or table; if that change is truly
+  intended, update the snapshot deliberately, add a **Breaking** entry to
+  `CHANGELOG.md` and describe how to migrate. It also fails on a new table or
+  column, which is allowed: regenerate the snapshot with
+  `CHECKMAITE_UPDATE_RECORD_SCHEMAS=1 pytest
+  tests/test_core/test_analytics_store/test_record_schemas.py` and commit it.
+- **Idempotent writes** — queries see only the records of a `run_uid`'s first
+  write.
 - **Append-only** — run results are historical facts; no updates or deletes.
 - **`created_at`** — auto-populated timestamp on every record; no need to add
   your own.
@@ -780,6 +826,11 @@ Records follow these rules:
 To add analytics store support to a new capability, define a `BaseRecord`
 subclass and implement `extract()` on your `Run` class. See the [reference
 notebook](analytics_store_guide.ipynb) for detailed implementation guidance.
+Facts about a dataset's datums that are the same in every run, such as their
+metadata, go in a dataset table instead: a `DatasetRecord` subclass, whose
+`dedupe_key` declares the table's key and must include `dataset_id` and
+`datum_index` (see
+[Analytics store tables](../reference/analytics_store_tables.md#datasets)).
 
 For a complete list of available tables and their fields, see the [Record Schema
 Reference](analytics_store_guide.ipynb) (Part 5).

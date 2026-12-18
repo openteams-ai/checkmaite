@@ -109,6 +109,22 @@ def _invalid_len(card: Number) -> int:
     raise RuntimeError(f"Unhandled card {card!r}")
 
 
+def _supports_with(axis: str, card: Number) -> dict[str, Number]:
+    """Supported counts with ``card`` for ``axis``. Every capability takes a dataset or model, so
+    the other axes take one dataset, or one model when datasets are under test."""
+    supports = {"supports_models": Number.ZERO, "supports_datasets": Number.ONE, "supports_metrics": Number.ZERO}
+    if axis == "datasets":
+        supports["supports_models"] = Number.ONE
+    supports[f"supports_{axis}"] = card
+    return supports
+
+
+def test_a_capability_must_take_a_dataset_or_model(fake_od_metric_default) -> None:
+    stage = ParamCapability(supports_models=Number.ZERO, supports_datasets=Number.ZERO, supports_metrics=Number.ONE)
+    with pytest.raises(TypeError, match="supports neither datasets nor models"):
+        stage.run(metrics=[fake_od_metric_default])
+
+
 def _mk_models(n: int, fake_od_model_default) -> list[object]:
     return [fake_od_model_default for _ in range(n)]
 
@@ -135,7 +151,7 @@ def test_capability_run_default_collect_md_report_is_backward_compatible() -> No
         run.collect_md_report(threshold=0.5)
 
 
-@pytest.mark.parametrize("card", [Number.ZERO, Number.ONE, Number.TWO, Number.MANY])
+@pytest.mark.parametrize("card", [Number.ONE, Number.TWO, Number.MANY])
 def test_capability_collect_with_run(
     card: Number, fake_od_model_default, fake_od_dataset_default, fake_od_metric_default
 ) -> None:
@@ -163,13 +179,7 @@ def test_capability_collect_with_run(
 def test_run_succeeds_with_valid_counts(
     card: Number, axis: str, fake_od_model_default, fake_od_dataset_default, fake_od_metric_default
 ) -> None:
-    # Configure only the tested axis with `card`; others ZERO.
-    supports = {
-        "supports_models": Number.ZERO,
-        "supports_datasets": Number.ZERO,
-        "supports_metrics": Number.ZERO,
-    }
-    supports[f"supports_{axis}"] = card
+    supports = _supports_with(axis, card)
     stage = ParamCapability(**supports)
 
     models = _mk_models(_valid_len(supports["supports_models"]), fake_od_model_default)
@@ -184,12 +194,7 @@ def test_run_succeeds_with_valid_counts(
 def test_run_raises_with_invalid_counts(
     card: Number, axis: str, fake_od_model_default, fake_od_dataset_default, fake_od_metric_default
 ) -> None:
-    supports = {
-        "supports_models": Number.ZERO,
-        "supports_datasets": Number.ZERO,
-        "supports_metrics": Number.ZERO,
-    }
-    supports[f"supports_{axis}"] = card
+    supports = _supports_with(axis, card)
     stage = ParamCapability(**supports)
 
     # Valid counts for non-tested axes…
@@ -329,6 +334,37 @@ def test_a_run_saved_without_versions_keeps_its_uid() -> None:
         versions={},
     )
     assert uid == old_uid
+
+
+def test_run_keeps_only_id_and_index2label_of_datasets_and_models(
+    fake_od_dataset_default, fake_od_model_default
+) -> None:
+    """Other dataset and model metadata keys are accepted and dropped: the UID hashes only the IDs."""
+    fake_od_dataset_default.metadata = {"id": "d", "index2label": {0: "a"}, "source": "s3://x"}
+    fake_od_model_default.metadata = {"id": "m", "index2label": {0: "a"}, "checkpoint": "/w.pt"}
+    capability = ParamCapability(supports_models=Number.ONE, supports_datasets=Number.ONE, supports_metrics=Number.ZERO)
+
+    run = capability.run(datasets=[fake_od_dataset_default], models=[fake_od_model_default])
+
+    assert run.dataset_metadata == [{"id": "d", "index2label": {0: "a"}}]
+    assert run.model_metadata == [{"id": "m", "index2label": {0: "a"}}]
+    assert run_cache.get(run.run_uid) == run
+
+
+def test_run_metadata_without_index2label_keeps_id_only() -> None:
+    run = MockRun.model_validate(
+        {
+            "capability_id": "cap",
+            "config": {},
+            "dataset_metadata": [{"id": "d", "split": "test"}],
+            "model_metadata": [{"id": "m", "provider": "x"}],
+            "metric_metadata": [],
+            "outputs": {"result": True},
+        }
+    )
+
+    assert run.dataset_metadata == [{"id": "d"}]
+    assert run.model_metadata == [{"id": "m"}]
 
 
 @pytest.mark.parametrize(
